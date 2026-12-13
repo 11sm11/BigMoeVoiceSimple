@@ -50,6 +50,7 @@ public class MainActivity extends Activity {
     private SharedPreferences prefs;
     private static final String PREFS = "atlas_private_settings";
     private static final String KEY_ALIAS = "AtlasBigMoeApiKey";
+    private static final String SHERPA_ENGINE = "org.woheller69.ttsengine";
     private SpeechRecognizer recognizer;
     private TextToSpeech tts;
     private boolean ttsReady = false, listening = false, busy = false;
@@ -70,16 +71,19 @@ public class MainActivity extends Activity {
             addMessage("Atlas is ready. Connect to BigMoe, then tap the microphone or type a message.", false);
             setStatus("Local voice client · Configure BigMoe below");
         }
+        // Select SherpaTTS explicitly instead of Android's default (often Google TTS).
+        // Do not call setLanguage() here: SherpaTTS should retain the voice/model
+        // the user selected in the SherpaTTS app.
         tts = new TextToSpeech(this, result -> {
             ttsReady = result == TextToSpeech.SUCCESS;
             runOnUiThread(() -> {
                 if (ttsReady) {
-                    String engine = tts.getDefaultEngine();
-                    engineLabel.setText("Speech engine: " + (engine == null ? "Android default" : engine));
-                    tts.setLanguage(Locale.US);
-                } else engineLabel.setText("Speech engine failed to initialize");
+                    engineLabel.setText("Speech engine: SherpaTTS");
+                } else {
+                    engineLabel.setText("Speech engine: SherpaTTS unavailable — check that it is installed and enabled");
+                }
             });
-        });
+        }, SHERPA_ENGINE);
     }
 
     private void applySafeInsets() {
@@ -124,7 +128,7 @@ public class MainActivity extends Activity {
 
         LinearLayout header = row(); header.setBackgroundColor(Color.rgb(20,25,32)); pad(header,14);
         LinearLayout titleCol = column();
-        TextView title = text("Atlas Voice",20,Color.WHITE); title.setTypeface(null,1);
+        TextView title = text("BigMoe Voice",20,Color.WHITE); title.setTypeface(null,1);
         titleCol.addView(title); titleCol.addView(text("BigMoe running locally on this phone",12,0xFF9AA7B7));
         header.addView(titleCol,new LinearLayout.LayoutParams(0,-2,1));
         Button settingsToggle = button("⚙ Settings");
@@ -160,7 +164,7 @@ public class MainActivity extends Activity {
         hide.setOnClickListener(v -> settingsPanel.setVisibility(View.GONE));
         test.setOnClickListener(v -> testConnection());
 
-        engineLabel = text("Speech engine: checking Android default…",11,0xFF9AA7B7);
+        engineLabel = text("Speech engine: connecting to SherpaTTS…",11,0xFF9AA7B7);
         engineLabel.setPadding(dp(12),dp(5),dp(12),dp(5)); root.addView(engineLabel);
 
         scroll = new ScrollView(this); scroll.setFillViewport(true);
