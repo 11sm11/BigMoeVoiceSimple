@@ -4,6 +4,12 @@ import android.Manifest;
 import android.app.Activity;
 import android.content.Intent;
 import android.content.pm.PackageManager;
+import android.content.SharedPreferences;
+import android.security.keystore.KeyGenParameterSpec;
+import android.security.keystore.KeyProperties;
+import android.util.Base64;
+import android.view.WindowInsets;
+import android.os.Build;
 import android.graphics.Color;
 import android.os.Bundle;
 import android.speech.RecognitionListener;
@@ -23,6 +29,11 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Locale;
+import java.security.KeyStore;
+import javax.crypto.Cipher;
+import javax.crypto.KeyGenerator;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.GCMParameterSpec;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
@@ -34,7 +45,11 @@ public class MainActivity extends Activity {
     private ScrollView scroll;
     private EditText baseInput, keyInput, modelInput, messageInput;
     private TextView status, engineLabel;
-    private Button micButton, sendButton;
+    private Button micButton, sendButton, saveSettingsButton;
+    private CheckBox saveSettingsCheck;
+    private SharedPreferences prefs;
+    private static final String PREFS = "atlas_private_settings";
+    private static final String KEY_ALIAS = "AtlasBigMoeApiKey";
     private SpeechRecognizer recognizer;
     private TextToSpeech tts;
     private boolean ttsReady = false, listening = false, busy = false;
@@ -45,7 +60,16 @@ public class MainActivity extends Activity {
         super.onCreate(saved);
         getWindow().setStatusBarColor(Color.rgb(16,19,24));
         getWindow().setNavigationBarColor(Color.rgb(16,19,24));
+        if (Build.VERSION.SDK_INT >= 29) getWindow().setNavigationBarContrastEnforced(false);
+        prefs = getSharedPreferences(PREFS, MODE_PRIVATE);
         buildUi();
+        applySafeInsets();
+        if (saved != null) restoreInstanceState(saved);
+        else {
+            loadSavedSettings();
+            addMessage("Atlas is ready. Connect to BigMoe, then tap the microphone or type a message.", false);
+            setStatus("Local voice client · Configure BigMoe below");
+        }
         tts = new TextToSpeech(this, result -> {
             ttsReady = result == TextToSpeech.SUCCESS;
             runOnUiThread(() -> {
@@ -56,8 +80,22 @@ public class MainActivity extends Activity {
                 } else engineLabel.setText("Speech engine failed to initialize");
             });
         });
-        addMessage("Atlas is ready. Connect to BigMoe, then tap the microphone or type a message.", false);
-        setStatus("Local voice client · Configure BigMoe below");
+    }
+
+    private void applySafeInsets() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((v, insets) -> {
+                android.graphics.Insets bars = insets.getInsets(WindowInsets.Type.systemBars());
+                android.graphics.Insets ime = insets.getInsets(WindowInsets.Type.ime());
+                int bottom = Math.max(bars.bottom, ime.bottom);
+                v.setPadding(bars.left, bars.top, bars.right, bottom);
+                return insets;
+            });
+        } else {
+            root.setFitsSystemWindows(true);
+        }
+        root.requestApplyInsets();
     }
 
     private TextView text(String value, int size, int color) {
@@ -104,9 +142,12 @@ public class MainActivity extends Activity {
         note.setPadding(0,dp(5),0,dp(8)); settingsPanel.addView(note);
         LinearLayout actions = row();
         Button test = button("Test connection"); Button hide = button("Hide settings");
+        saveSettingsButton = button("Save settings");
         actions.addView(test,new LinearLayout.LayoutParams(0,-2,1));
+        actions.addView(saveSettingsButton,new LinearLayout.LayoutParams(0,-2,1));
         actions.addView(hide,new LinearLayout.LayoutParams(0,-2,1));
         settingsPanel.addView(actions);
+        saveSettingsButton.setOnClickListener(v -> saveSettings());
         settingsToggle.setOnClickListener(v -> settingsPanel.setVisibility(settingsPanel.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
         hide.setOnClickListener(v -> settingsPanel.setVisibility(View.GONE));
         test.setOnClickListener(v -> testConnection());
@@ -140,6 +181,116 @@ public class MainActivity extends Activity {
         if(secret)e.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
         else e.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
         LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2); p.topMargin=dp(4); p.bottomMargin=dp(8); parent.addView(e,p);
+    }
+
+
+    private void loadSavedSettings() {
+        boolean enabled = prefs.getBoolean("save_enabled", false);
+        saveSettingsCheck.setChecked(enabled);
+        if (!enabled) return;
+        baseInput.setText(prefs.getString("base_url", "http://127.0.0.1:8765/v1"));
+        modelInput.setText(prefs.getString("model_id", ""));
+        try {
+            String encrypted = prefs.getString("api_key_enc", "");
+            if (!encrypted.isEmpty()) keyInput.setText(decryptSecret(encrypted));
+            setStatus("Saved connection settings loaded");
+        } catch (Exception e) {
+            setStatus("Could not unlock saved API key. Please enter it again.");
+        }
+    }
+
+    private void saveSettings() {
+        if (!saveSettingsCheck.isChecked()) {
+            prefs.edit().clear().apply();
+            setStatus("Saved login information disabled; stored connection details cleared.");
+            return;
+        }
+        try {
+            String encryptedKey = encryptSecret(keyInput.getText().toString().trim());
+            prefs.edit()
+                .putBoolean("save_enabled", true)
+                .putString("base_url", base())
+                .putString("model_id", modelInput.getText().toString().trim())
+                .putString("api_key_enc", encryptedKey)
+                .apply();
+            setStatus("Connection settings saved securely on this phone.");
+        } catch (Exception e) {
+            setStatus("Could not save API key: " + e.getMessage());
+        }
+    }
+
+    private SecretKey getOrCreateSecretKey() throws Exception {
+        KeyStore ks = KeyStore.getInstance("AndroidKeyStore");
+        ks.load(null);
+        if (ks.containsAlias(KEY_ALIAS)) {
+            return ((KeyStore.SecretKeyEntry) ks.getEntry(KEY_ALIAS, null)).getSecretKey();
+        }
+        KeyGenerator generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore");
+        generator.init(new KeyGenParameterSpec.Builder(KEY_ALIAS,
+            KeyProperties.PURPOSE_ENCRYPT | KeyProperties.PURPOSE_DECRYPT)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .setRandomizedEncryptionRequired(true)
+            .build());
+        return generator.generateKey();
+    }
+
+    private String encryptSecret(String value) throws Exception {
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE, getOrCreateSecretKey());
+        byte[] iv = cipher.getIV();
+        byte[] encrypted = cipher.doFinal(value.getBytes(StandardCharsets.UTF_8));
+        byte[] combined = new byte[iv.length + encrypted.length];
+        System.arraycopy(iv, 0, combined, 0, iv.length);
+        System.arraycopy(encrypted, 0, combined, iv.length, encrypted.length);
+        return Base64.encodeToString(combined, Base64.NO_WRAP);
+    }
+
+    private String decryptSecret(String value) throws Exception {
+        byte[] combined = Base64.decode(value, Base64.NO_WRAP);
+        byte[] iv = new byte[12];
+        System.arraycopy(combined, 0, iv, 0, iv.length);
+        byte[] encrypted = new byte[combined.length - iv.length];
+        System.arraycopy(combined, iv.length, encrypted, 0, encrypted.length);
+        Cipher cipher = Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.DECRYPT_MODE, getOrCreateSecretKey(), new GCMParameterSpec(128, iv));
+        return new String(cipher.doFinal(encrypted), StandardCharsets.UTF_8);
+    }
+
+    private void restoreInstanceState(Bundle state) {
+        baseInput.setText(state.getString("base_url", "http://127.0.0.1:8765/v1"));
+        keyInput.setText(state.getString("api_key", ""));
+        modelInput.setText(state.getString("model_id", ""));
+        messageInput.setText(state.getString("draft", ""));
+        settingsPanel.setVisibility(state.getInt("settings_visibility", View.VISIBLE));
+        saveSettingsCheck.setChecked(state.getBoolean("save_enabled", false));
+        String serialized = state.getString("history", "[]");
+        try {
+            JSONArray arr = new JSONArray(serialized);
+            history.clear();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject item = arr.getJSONObject(i);
+                history.add(item);
+                String role = item.optString("role", "");
+                String content = item.optString("content", "");
+                if ("user".equals(role)) addMessage(content, true);
+                else if ("assistant".equals(role)) addMessage(content, false);
+            }
+        } catch (Exception ignored) {}
+        setStatus("Restored after screen rotation");
+    }
+
+    @Override protected void onSaveInstanceState(Bundle out) {
+        out.putString("base_url", baseInput.getText().toString());
+        out.putString("api_key", keyInput.getText().toString());
+        out.putString("model_id", modelInput.getText().toString());
+        out.putString("draft", messageInput.getText().toString());
+        out.putInt("settings_visibility", settingsPanel.getVisibility());
+        out.putBoolean("save_enabled", saveSettingsCheck.isChecked());
+        JSONArray arr = new JSONArray();
+        for (JSONObject item : history) arr.put(item);
+        out.putString("history", arr.toString());
+        super.onSaveInstanceState(out);
     }
 
     private String base() {
