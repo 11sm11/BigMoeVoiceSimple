@@ -1,0 +1,291 @@
+package com.atlas.bigmoe;
+
+import android.Manifest;
+import android.app.Activity;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.graphics.Color;
+import android.os.Bundle;
+import android.speech.RecognitionListener;
+import android.speech.RecognizerIntent;
+import android.speech.SpeechRecognizer;
+import android.speech.tts.TextToSpeech;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.View;
+import android.view.inputmethod.EditorInfo;
+import android.widget.*;
+import org.json.JSONArray;
+import org.json.JSONObject;
+import java.io.*;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayList;
+import java.util.Locale;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+
+public class MainActivity extends Activity {
+    private static final int REQ_AUDIO = 41;
+    private final ExecutorService io = Executors.newSingleThreadExecutor();
+    private final ArrayList<JSONObject> history = new ArrayList<>();
+    private LinearLayout root, messages, settingsPanel;
+    private ScrollView scroll;
+    private EditText baseInput, keyInput, modelInput, messageInput;
+    private TextView status, engineLabel;
+    private Button micButton, sendButton;
+    private SpeechRecognizer recognizer;
+    private TextToSpeech tts;
+    private boolean ttsReady = false, listening = false, busy = false;
+
+    private int dp(float v) { return (int)(v * getResources().getDisplayMetrics().density + .5f); }
+
+    @Override public void onCreate(Bundle saved) {
+        super.onCreate(saved);
+        getWindow().setStatusBarColor(Color.rgb(16,19,24));
+        getWindow().setNavigationBarColor(Color.rgb(16,19,24));
+        buildUi();
+        tts = new TextToSpeech(this, result -> {
+            ttsReady = result == TextToSpeech.SUCCESS;
+            runOnUiThread(() -> {
+                if (ttsReady) {
+                    String engine = tts.getDefaultEngine();
+                    engineLabel.setText("Speech engine: " + (engine == null ? "Android default" : engine));
+                    tts.setLanguage(Locale.US);
+                } else engineLabel.setText("Speech engine failed to initialize");
+            });
+        });
+        addMessage("Atlas is ready. Connect to BigMoe, then tap the microphone or type a message.", false);
+        setStatus("Local voice client · Configure BigMoe below");
+    }
+
+    private TextView text(String value, int size, int color) {
+        TextView v = new TextView(this); v.setText(value); v.setTextSize(size); v.setTextColor(color); return v;
+    }
+    private GradientDrawableBox bg(int color, int radius) {
+        return new GradientDrawableBox(color, dp(radius));
+    }
+    private static class GradientDrawableBox extends android.graphics.drawable.GradientDrawable {
+        GradientDrawableBox(int color, int radius) { setColor(color); setCornerRadius(radius); }
+    }
+    private LinearLayout column() {
+        LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l;
+    }
+    private LinearLayout row() {
+        LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL); return l;
+    }
+    private void pad(View v, int all) { v.setPadding(dp(all),dp(all),dp(all),dp(all)); }
+    private Button button(String label) {
+        Button b = new Button(this); b.setText(label); b.setAllCaps(false); return b;
+    }
+
+    private void buildUi() {
+        root = column(); root.setBackgroundColor(Color.rgb(16,19,24));
+        setContentView(root);
+
+        LinearLayout header = row(); header.setBackgroundColor(Color.rgb(20,25,32)); pad(header,14);
+        LinearLayout titleCol = column();
+        TextView title = text("Atlas Voice",20,Color.WHITE); title.setTypeface(null,1);
+        titleCol.addView(title); titleCol.addView(text("BigMoe running locally on this phone",12,0xFF9AA7B7));
+        header.addView(titleCol,new LinearLayout.LayoutParams(0,-2,1));
+        Button settingsToggle = button("⚙ Settings");
+        header.addView(settingsToggle);
+        root.addView(header);
+        settingsPanel = column(); settingsPanel.setBackgroundColor(Color.rgb(25,30,38)); pad(settingsPanel,12);
+        root.addView(settingsPanel);
+        addField(settingsPanel,"Server base URL","http://127.0.0.1:8765/v1",false);
+        baseInput = (EditText) settingsPanel.getChildAt(settingsPanel.getChildCount()-1);
+        addField(settingsPanel,"BigMoe API key","Paste persistent key from BigMoe → Settings → Serve on the network",true);
+        keyInput = (EditText) settingsPanel.getChildAt(settingsPanel.getChildCount()-1);
+        addField(settingsPanel,"Model ID (optional)","Leave blank to use server default",false);
+        modelInput = (EditText) settingsPanel.getChildAt(settingsPanel.getChildCount()-1);
+        TextView note = text("In BigMoe, turn ON Settings → Serve on the network and copy its persistent API key. This app still connects to 127.0.0.1; no other device is involved.",12,0xFFB8C3D1);
+        note.setPadding(0,dp(5),0,dp(8)); settingsPanel.addView(note);
+        LinearLayout actions = row();
+        Button test = button("Test connection"); Button hide = button("Hide settings");
+        actions.addView(test,new LinearLayout.LayoutParams(0,-2,1));
+        actions.addView(hide,new LinearLayout.LayoutParams(0,-2,1));
+        settingsPanel.addView(actions);
+        settingsToggle.setOnClickListener(v -> settingsPanel.setVisibility(settingsPanel.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE));
+        hide.setOnClickListener(v -> settingsPanel.setVisibility(View.GONE));
+        test.setOnClickListener(v -> testConnection());
+
+        engineLabel = text("Speech engine: checking Android default…",11,0xFF9AA7B7);
+        engineLabel.setPadding(dp(12),dp(5),dp(12),dp(5)); root.addView(engineLabel);
+
+        scroll = new ScrollView(this); scroll.setFillViewport(true);
+        messages = column(); pad(messages,12); scroll.addView(messages);
+        root.addView(scroll,new LinearLayout.LayoutParams(-1,0,1));
+
+        status = text("Ready",12,0xFF9AA7B7); status.setPadding(dp(12),dp(4),dp(12),dp(4)); root.addView(status);
+        LinearLayout composer = row(); composer.setBackgroundColor(Color.rgb(20,25,32)); pad(composer,8);
+        messageInput = new EditText(this); messageInput.setSingleLine(false); messageInput.setMinLines(1); messageInput.setMaxLines(4);
+        messageInput.setHint("Talk to Atlas…"); messageInput.setTextColor(Color.WHITE); messageInput.setHintTextColor(0xFF8995A5);
+        messageInput.setBackground(bg(Color.rgb(15,20,27),12)); messageInput.setPadding(dp(12),dp(10),dp(12),dp(10));
+        messageInput.setImeOptions(EditorInfo.IME_ACTION_SEND);
+        composer.addView(messageInput,new LinearLayout.LayoutParams(0,-2,1));
+        micButton=button("🎙"); composer.addView(micButton);
+        sendButton=button("Send"); composer.addView(sendButton);
+        root.addView(composer);
+        sendButton.setOnClickListener(v -> sendTyped());
+        micButton.setOnClickListener(v -> { if(listening) stopListening(); else startListening(); });
+        messageInput.setOnEditorActionListener((v,action,event)->{sendTyped();return true;});
+    }
+
+    private void addField(LinearLayout parent, String label, String hint, boolean secret) {
+        TextView l=text(label,12,0xFFB8C3D1); parent.addView(l);
+        EditText e=new EditText(this); e.setSingleLine(true); e.setTextColor(Color.WHITE); e.setHintTextColor(0xFF8995A5);
+        e.setHint(hint); e.setTextSize(14); e.setPadding(dp(10),dp(8),dp(10),dp(8)); e.setBackground(bg(Color.rgb(15,20,27),9));
+        if(secret)e.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        else e.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_URI);
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-1,-2); p.topMargin=dp(4); p.bottomMargin=dp(8); parent.addView(e,p);
+    }
+
+    private String base() {
+        String b=baseInput.getText().toString().trim();
+        if(b.isEmpty()) b="http://127.0.0.1:8765/v1";
+        while(b.endsWith("/")) b=b.substring(0,b.length()-1);
+        return b;
+    }
+    private HttpURLConnection open(String baseUrl, String apiKey, String path, String method) throws Exception {
+        URL url=new URL(baseUrl+path);
+        HttpURLConnection c=(HttpURLConnection)url.openConnection();
+        c.setRequestMethod(method); c.setConnectTimeout(10000); c.setReadTimeout(120000);
+        c.setRequestProperty("Accept","application/json");
+        if(!apiKey.isEmpty()) c.setRequestProperty("Authorization","Bearer "+apiKey);
+        return c;
+    }
+    private String read(HttpURLConnection c) throws Exception {
+        InputStream in=(c.getResponseCode()<400)?c.getInputStream():c.getErrorStream();
+        if(in==null)return "";
+        ByteArrayOutputStream out=new ByteArrayOutputStream(); byte[] buf=new byte[8192]; int n;
+        while((n=in.read(buf))!=-1)out.write(buf,0,n);
+        return out.toString("UTF-8");
+    }
+    private void testConnection() {
+        final String baseUrl=base();
+        final String apiKey=keyInput.getText().toString().trim();
+        setStatus("Testing BigMoe…");
+        io.execute(()->{
+            try {
+                HttpURLConnection c=open(baseUrl,apiKey,"/models","GET");
+                int code=c.getResponseCode(); String body=read(c); c.disconnect();
+                if(code<200||code>=300) throw new Exception("HTTP "+code+": "+body);
+                JSONObject json=new JSONObject(body); JSONArray data=json.optJSONArray("data");
+                String detail="BigMoe connected";
+                String discoveredModel=null;
+                if(data!=null && data.length()>0) {
+                    ArrayList<String> ids=new ArrayList<>();
+                    for(int i=0;i<data.length();i++) ids.add(data.getJSONObject(i).optString("id"));
+                    detail+=" · "+android.text.TextUtils.join(", ",ids);
+                    if(ids.size()==1) discoveredModel=ids.get(0);
+                }
+                String finalDetail=detail;
+                String finalModel=discoveredModel;
+                runOnUiThread(()->{
+                    if(finalModel!=null && modelInput.getText().toString().trim().isEmpty()) modelInput.setText(finalModel);
+                    setStatus(finalDetail);settingsPanel.setVisibility(View.GONE);
+                });
+            } catch(Exception e) { runOnUiThread(()->setStatus("Connection failed: "+e.getMessage())); }
+        });
+    }
+
+    private void sendTyped() {
+        String s=messageInput.getText().toString().trim(); if(s.isEmpty())return;
+        messageInput.setText(""); sendMessage(s);
+    }
+    private JSONObject message(String role,String content) throws Exception {
+        JSONObject o=new JSONObject();o.put("role",role);o.put("content",content);return o;
+    }
+    private void sendMessage(String prompt) {
+        if(busy)return;
+        final String baseUrl=base();
+        final String apiKey=keyInput.getText().toString().trim();
+        final String selectedModel=modelInput.getText().toString().trim();
+        busy=true; setBusy(true); addMessage(prompt,true); setStatus("BigMoe is thinking…");
+        try { history.add(message("user",prompt)); } catch(Exception ignored) {}
+        while(history.size()>30)history.remove(0);
+        io.execute(()->{
+            try {
+                JSONObject req=new JSONObject(); JSONArray msgs=new JSONArray();
+                // Atlas voice personality; the user's local model remains in control of the answer.
+                msgs.put(message("system","You are Atlas, a calm, warm, direct and thoughtful voice assistant. Speak naturally and conversationally. Keep spoken replies clear and reasonably concise. Do not announce that you are an AI unless relevant."));
+                for(JSONObject m:history)msgs.put(m);
+                req.put("messages",msgs); req.put("stream",false); req.put("temperature",0.7);
+                if(!selectedModel.isEmpty())req.put("model",selectedModel);
+                HttpURLConnection c=open(baseUrl,apiKey,"/chat/completions","POST"); c.setDoOutput(true);
+                c.setRequestProperty("Content-Type","application/json");
+                try(OutputStream os=c.getOutputStream()){os.write(req.toString().getBytes(StandardCharsets.UTF_8));}
+                int code=c.getResponseCode();String body=read(c);c.disconnect();
+                if(code<200||code>=300)throw new Exception("HTTP "+code+": "+body);
+                JSONObject result=new JSONObject(body);
+                String reply=result.getJSONArray("choices").getJSONObject(0).getJSONObject("message").optString("content","").trim();
+                if(reply.isEmpty())throw new Exception("BigMoe returned an empty response.");
+                history.add(message("assistant",reply));
+                runOnUiThread(()->{addMessage(reply,false);speak(reply);setStatus("Ready");finishBusy();});
+            } catch(Exception e) {
+                if(!history.isEmpty() && "user".equals(history.get(history.size()-1).optString("role")))history.remove(history.size()-1);
+                runOnUiThread(()->{addMessage("Connection error: "+e.getMessage(),false);setStatus("Request failed");finishBusy();});
+            }
+        });
+    }
+    private void setBusy(boolean value){sendButton.setEnabled(!value);micButton.setEnabled(!value);}
+    private void finishBusy(){busy=false;setBusy(false);}
+    private void addMessage(String value, boolean user) {
+        TextView bubble=text(value,15,Color.WHITE);pad(bubble,12);
+        bubble.setBackground(bg(user?Color.rgb(36,95,157):Color.rgb(32,39,51),16));
+        LinearLayout.LayoutParams p=new LinearLayout.LayoutParams(-2,-2);
+        p.gravity=user?Gravity.RIGHT:Gravity.LEFT;p.bottomMargin=dp(9);p.leftMargin=dp(24);p.rightMargin=dp(24);
+        messages.addView(bubble,p);scroll.post(()->scroll.fullScroll(View.FOCUS_DOWN));
+    }
+    private void setStatus(String s){status.setText(s);}
+
+    private void speak(String s) {
+        if(ttsReady) {
+            tts.stop();
+            tts.speak(s,TextToSpeech.QUEUE_FLUSH,null,"atlas-"+System.currentTimeMillis());
+        }
+    }
+    private void startListening() {
+        if(checkSelfPermission(Manifest.permission.RECORD_AUDIO)!=PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{Manifest.permission.RECORD_AUDIO},REQ_AUDIO);return;
+        }
+        if(!SpeechRecognizer.isRecognitionAvailable(this)){setStatus("No Android speech recognition service is available.");return;}
+        try {
+            if(recognizer!=null)recognizer.destroy();
+            recognizer=SpeechRecognizer.createSpeechRecognizer(this);
+            recognizer.setRecognitionListener(new RecognitionListener(){
+                @Override public void onReadyForSpeech(Bundle p){listening=true;micButton.setText("■");setStatus("Listening…");}
+                @Override public void onBeginningOfSpeech(){}
+                @Override public void onRmsChanged(float r){}
+                @Override public void onBufferReceived(byte[] b){}
+                @Override public void onEndOfSpeech(){listening=false;micButton.setText("🎙");setStatus("Processing speech…");}
+                @Override public void onError(int e){listening=false;micButton.setText("🎙");setStatus("Speech recognition error: "+e);}
+                @Override public void onResults(Bundle b){ArrayList<String> r=b.getStringArrayList(SpeechRecognizer.RESULTS_RECOGNITION);if(r!=null&&!r.isEmpty())sendMessage(r.get(0));}
+                @Override public void onPartialResults(Bundle b){}
+                @Override public void onEvent(int e,Bundle b){}
+            });
+            Intent i=new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+            i.putExtra(RecognizerIntent.EXTRA_LANGUAGE,Locale.US.toLanguageTag());
+            i.putExtra(RecognizerIntent.EXTRA_PARTIAL_RESULTS,false);
+            recognizer.startListening(i);
+        } catch(Exception e){setStatus("Could not start microphone: "+e.getMessage());}
+    }
+    private void stopListening(){
+        listening=false;micButton.setText("🎙");
+        if(recognizer!=null){recognizer.stopListening();recognizer.cancel();}
+        setStatus("Stopped listening");
+    }
+    @Override public void onRequestPermissionsResult(int requestCode,String[] permissions,int[] results){
+        super.onRequestPermissionsResult(requestCode,permissions,results);
+        if(requestCode==REQ_AUDIO && results.length>0 && results[0]==PackageManager.PERMISSION_GRANTED)startListening();
+        else setStatus("Microphone permission is required for voice input.");
+    }
+    @Override protected void onDestroy(){
+        if(recognizer!=null)recognizer.destroy();
+        if(tts!=null){tts.stop();tts.shutdown();}
+        io.shutdownNow();super.onDestroy();
+    }
+}
