@@ -140,6 +140,14 @@ public class MainActivity extends Activity {
         modelInput = (EditText) settingsPanel.getChildAt(settingsPanel.getChildCount()-1);
         TextView note = text("In BigMoe, turn ON Settings → Serve on the network and copy its persistent API key. This app still connects to 127.0.0.1; no other device is involved.",12,0xFFB8C3D1);
         note.setPadding(0,dp(5),0,dp(8)); settingsPanel.addView(note);
+
+        // This control must exist before onCreate() loads or restores settings.
+        saveSettingsCheck = new CheckBox(this);
+        saveSettingsCheck.setText("Save connection details on this phone");
+        saveSettingsCheck.setTextColor(Color.WHITE);
+        saveSettingsCheck.setButtonTintList(android.content.res.ColorStateList.valueOf(0xFF8FB9E8));
+        settingsPanel.addView(saveSettingsCheck);
+
         LinearLayout actions = row();
         Button test = button("Test connection"); Button hide = button("Hide settings");
         saveSettingsButton = button("Save settings");
