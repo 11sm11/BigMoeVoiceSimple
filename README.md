@@ -9,20 +9,6 @@ A small native Android voice client for a BigMoeOnEdge server running on the sam
 - A configurable API key and optional model ID.
 - A short conversation history and an Atlas-style system instruction.
 
-## Build the APK with GitHub (no Android Studio required)
-
-1. On your computer, sign in to GitHub or create a free account at <https://github.com>.
-2. Create a new repository. A name such as `AtlasBigMoeAndroid` is fine. For easiest setup, choose **Public**; if you choose **Private**, GitHub Actions must be enabled for the repository.
-3. Download and extract this project ZIP on your computer.
-4. Open the new repository on GitHub and choose **Add file → Upload files**.
-5. Upload the *contents* of the extracted `AtlasBigMoeAndroid` folder, including the hidden `.github` folder. The `.github/workflows/build-apk.yml` file is important. Make sure `app`, `build.gradle`, `settings.gradle`, `gradle.properties`, and `.github` appear at the repository's top level—not inside an extra nested folder.
-6. Commit the upload to the `main` branch.
-7. Open the repository's **Actions** tab. Select **Build Atlas Android APK** on the left, then choose **Run workflow** → **Run workflow**. (A push to `main` also starts a build automatically.)
-8. When the run finishes with a green check, open that run, scroll to **Artifacts**, and download `AtlasBigMoe-debug-apk`.
-9. Extract the downloaded artifact ZIP. It contains `app-debug.apk`. Move that APK to your Android phone and install it. Android may ask you to allow installs from the app you used to open the APK.
-
-The workflow builds a debug APK for testing. It is not a Play Store release. GitHub retains the downloadable artifact for 14 days.
-
 ## BigMoe setup on the phone
 1. Open BigMoeOnEdge.
 2. Open Settings → Serve on the network and turn it ON.
