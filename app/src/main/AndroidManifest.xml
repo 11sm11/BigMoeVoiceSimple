@@ -1,19 +1,26 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <!-- Voice (from DarkProof v8): a Bluetooth headset's microphone for speech input (voice/Voice.kt). Android 12+ asks for
+         BLUETOOTH_CONNECT when the microphone is first used; older phones need BLUETOOTH. Denied: the phone's mic is used. -->
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
+    <uses-permission android:name="android.permission.BLUETOOTH" android:maxSdkVersion="30"/>
     <queries>
         <package android:name="org.woheller69.ttsengine"/>
+        <package android:name="com.google.android.tts"/>
         <intent><action android:name="android.speech.RecognitionService"/></intent>
     </queries>
+    <!-- usesCleartextTraffic: a BigMo server on a home network is plain HTTP with a key (docs/server-api.md, Security model). -->
     <application
         android:allowBackup="false"
-        android:label="BigMoe Voice"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="BigMoe Voice Simple"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">
         <activity
             android:name=".MainActivity"
             android:exported="true"
-            android:screenOrientation="unspecified"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN"/>
