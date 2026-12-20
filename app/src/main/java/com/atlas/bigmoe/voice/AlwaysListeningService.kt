@@ -42,7 +42,9 @@ import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
 /**
- * Microphone Foreground Service powering Always Listening mode:
+ * Always-present Foreground Service for BigMoe Voice (matching Vocal MOE's ongoing notification):
+ * - Runs in `specialUse` foreground mode whenever the app is open (zero mic permission needed when OFF)
+ * - Promotes to `microphone` foreground mode only when Always Listening is ON (and RECORD_AUDIO is granted)
  * - Sherpa-ONNX KWS wake-word detection (customizable phrases in Settings)
  * - Bluetooth headset mic routing (API 31+ setCommunicationDevice / API 26-30 SCO) with phone mic fallback
  * - Earbud / headset button wake via MediaSession
@@ -65,6 +67,7 @@ class AlwaysListeningService : Service() {
     private var watchJob: Job? = null
     private var callWatchJob: Job? = null
 
+    private var foregroundHasMic = false
     private var btHeld = false
     private var btSavedMode = AudioManager.MODE_NORMAL
     private var voiceWasOnBeforeTurn: Boolean? = null
@@ -95,20 +98,49 @@ class AlwaysListeningService : Service() {
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
 
         createNotificationChannel()
-        audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler)
+        runCatching { audioManager.registerAudioDeviceCallback(audioDeviceCallback, mainHandler) }
         setupMediaSession()
         startCallWatcher()
-        AlwaysListening.updateRuntime(running = true, phase = AlwaysListeningTurns.Phase.PAUSED, status = "Always Listening: OFF", error = null)
-        promoteForeground()
+        AlwaysListening.updateRuntime(
+            running = true,
+            phase = AlwaysListeningTurns.Phase.PAUSED,
+            status = "Always Listening: OFF",
+            error = null,
+        )
+        // Always start in non-mic specialUse mode first so onCreate never throws SecurityException
+        // when RECORD_AUDIO has not been granted yet.
+        promoteForeground(requireMic = false)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        promoteForeground()
+        promoteForeground(requireMic = foregroundHasMic && AlwaysListening.hasMicPermission(this))
         when (intent?.action) {
+            ACTION_ENSURE_RUNNING -> {
+                if (AlwaysListening.enabled.value && AlwaysListening.hasMicPermission(this)) {
+                    if (!turns.armed) armListening() else updateNotification()
+                } else if (!turns.armed) {
+                    pauseListening(clearError = false)
+                } else {
+                    updateNotification()
+                }
+            }
             ACTION_START_ARMED -> armListening()
-            ACTION_PAUSE -> pauseListening()
+            ACTION_PAUSE -> pauseListening(clearError = true)
             ACTION_TOGGLE -> {
-                if (turns.armed) pauseListening() else armListening()
+                if (turns.armed) {
+                    pauseListening(clearError = true)
+                } else if (!AlwaysListening.hasMicPermission(this)) {
+                    AlwaysListening.updateRuntime(
+                        running = true,
+                        phase = AlwaysListeningTurns.Phase.PAUSED,
+                        status = "Always Listening: OFF",
+                        error = "Microphone permission is required for Always Listening.",
+                    )
+                    updateNotification()
+                    openAppForMicPermission()
+                } else {
+                    armListening()
+                }
             }
             ACTION_RELOAD_CONFIG -> {
                 setupMediaSession()
@@ -120,7 +152,11 @@ class AlwaysListeningService : Service() {
             ACTION_TRIGGER_WAKE -> onWakeTriggered(fromEarbud = true)
             ACTION_EXIT -> exitService()
             else -> {
-                if (AlwaysListening.enabled.value) armListening() else pauseListening()
+                if (AlwaysListening.enabled.value && AlwaysListening.hasMicPermission(this)) {
+                    armListening()
+                } else {
+                    pauseListening(clearError = false)
+                }
             }
         }
         return START_STICKY
@@ -128,9 +164,33 @@ class AlwaysListeningService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // Matching Vocal MOE: when idle (Always Listening OFF), swiping the app from Recents
+        // closes the ongoing notification cleanly. When armed, stay alive in the background.
+        if (!turns.armed) {
+            exitService()
+        }
+        super.onTaskRemoved(rootIntent)
+    }
+
     override fun onDestroy() {
         cleanupAll()
         super.onDestroy()
+    }
+
+    private fun openAppForMicPermission() {
+        runCatching {
+            val i = Intent(this, MainActivity::class.java)
+                .addFlags(
+                    Intent.FLAG_ACTIVITY_NEW_TASK or
+                        Intent.FLAG_ACTIVITY_SINGLE_TOP or
+                        Intent.FLAG_ACTIVITY_CLEAR_TOP,
+                )
+                .putExtra(MainActivity.EXTRA_REQUEST_ALWAYS_LISTENING, true)
+            startActivity(i)
+        }.onFailure { t ->
+            Log.w(TAG, "Could not open MainActivity for mic permission", t)
+        }
     }
 
     private fun armListening() {
@@ -139,19 +199,34 @@ class AlwaysListeningService : Service() {
             AlwaysListening.updateRuntime(
                 running = true,
                 phase = AlwaysListeningTurns.Phase.PAUSED,
-                status = "Microphone permission required",
+                status = "Always Listening: OFF",
                 error = "Microphone permission is required for Always Listening.",
             )
-            updateNotification()
+            promoteForeground(requireMic = false)
+            return
+        }
+        if (!promoteForeground(requireMic = true)) {
+            AlwaysListening.setEnabledFromService(this, false)
+            AlwaysListening.updateRuntime(
+                running = true,
+                phase = AlwaysListeningTurns.Phase.PAUSED,
+                status = "Always Listening: OFF",
+                error = "Open BigMoe Voice to enable Always Listening.",
+            )
+            promoteForeground(requireMic = false)
             return
         }
         AlwaysListening.setEnabledFromService(this, true)
         act(turns.arm())
     }
 
-    private fun pauseListening() {
+    private fun pauseListening(clearError: Boolean = true) {
         AlwaysListening.setEnabledFromService(this, false)
         act(turns.pause())
+        if (clearError) {
+            AlwaysListening.updateRuntime(error = null)
+        }
+        promoteForeground(requireMic = false)
     }
 
     private fun exitService() {
@@ -167,6 +242,10 @@ class AlwaysListeningService : Service() {
         if (Call.active.value) return
         if (!AlwaysListening.hasMicPermission(this)) {
             AlwaysListening.updateRuntime(error = "Microphone permission is required.")
+            return
+        }
+        if (!foregroundHasMic && !promoteForeground(requireMic = true)) {
+            AlwaysListening.updateRuntime(error = "Open BigMoe Voice to use the microphone.")
             return
         }
         act(turns.wakeTriggered(fromEarbud = fromEarbud))
@@ -188,9 +267,10 @@ class AlwaysListeningService : Service() {
                     running = true,
                     phase = turns.phase,
                     status = if (turns.phase == AlwaysListeningTurns.Phase.STOPPED) "Off" else "Always Listening: OFF",
-                    error = null,
                 )
-                updateNotification()
+                if (turns.phase != AlwaysListeningTurns.Phase.STOPPED) {
+                    promoteForeground(requireMic = false)
+                }
             }
             is AlwaysListeningTurns.Step.PlayChimeAndListen -> {
                 beginVoiceTurn(isFollowUp = step.isFollowUp, playChime = true)
@@ -216,7 +296,7 @@ class AlwaysListeningService : Service() {
                     phase = AlwaysListeningTurns.Phase.PAUSED,
                     status = "Always Listening: OFF",
                 )
-                updateNotification()
+                promoteForeground(requireMic = false)
             }
         }
     }
@@ -257,7 +337,7 @@ class AlwaysListeningService : Service() {
                 turns.pause()
                 AlwaysListening.setEnabledFromService(this, false)
                 releaseBluetoothMic()
-                updateNotification()
+                promoteForeground(requireMic = false)
             },
         )
     }
@@ -521,46 +601,50 @@ class AlwaysListeningService : Service() {
             return
         }
         if (mediaSession != null) return
-        val session = MediaSession(this, "BigMoeAlwaysListening")
-        session.setCallback(object : MediaSession.Callback() {
-            override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
-                val keyEvent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                    mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
-                } else {
-                    @Suppress("DEPRECATION")
-                    mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
-                }
-                if (keyEvent != null && keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
-                    when (keyEvent.keyCode) {
-                        KeyEvent.KEYCODE_HEADSETHOOK,
-                        KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
-                        KeyEvent.KEYCODE_MEDIA_PLAY,
-                        KeyEvent.KEYCODE_VOICE_ASSIST,
-                        -> {
-                            mainHandler.post { onWakeTriggered(fromEarbud = true) }
-                            return true
+        runCatching {
+            val session = MediaSession(this, "BigMoeAlwaysListening")
+            session.setCallback(object : MediaSession.Callback() {
+                override fun onMediaButtonEvent(mediaButtonIntent: Intent): Boolean {
+                    val keyEvent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT, KeyEvent::class.java)
+                    } else {
+                        @Suppress("DEPRECATION")
+                        mediaButtonIntent.getParcelableExtra(Intent.EXTRA_KEY_EVENT)
+                    }
+                    if (keyEvent != null && keyEvent.action == KeyEvent.ACTION_DOWN && keyEvent.repeatCount == 0) {
+                        when (keyEvent.keyCode) {
+                            KeyEvent.KEYCODE_HEADSETHOOK,
+                            KeyEvent.KEYCODE_MEDIA_PLAY_PAUSE,
+                            KeyEvent.KEYCODE_MEDIA_PLAY,
+                            KeyEvent.KEYCODE_VOICE_ASSIST,
+                            -> {
+                                mainHandler.post { onWakeTriggered(fromEarbud = true) }
+                                return true
+                            }
                         }
                     }
+                    return super.onMediaButtonEvent(mediaButtonIntent)
                 }
-                return super.onMediaButtonEvent(mediaButtonIntent)
-            }
 
-            override fun onPlay() {
-                mainHandler.post { onWakeTriggered(fromEarbud = true) }
-            }
-        }, mainHandler)
+                override fun onPlay() {
+                    mainHandler.post { onWakeTriggered(fromEarbud = true) }
+                }
+            }, mainHandler)
 
-        val state = PlaybackState.Builder()
-            .setActions(
-                PlaybackState.ACTION_PLAY or
-                    PlaybackState.ACTION_PAUSE or
-                    PlaybackState.ACTION_PLAY_PAUSE,
-            )
-            .setState(PlaybackState.STATE_PAUSED, 0L, 1f)
-            .build()
-        session.setPlaybackState(state)
-        session.isActive = true
-        mediaSession = session
+            val state = PlaybackState.Builder()
+                .setActions(
+                    PlaybackState.ACTION_PLAY or
+                        PlaybackState.ACTION_PAUSE or
+                        PlaybackState.ACTION_PLAY_PAUSE,
+                )
+                .setState(PlaybackState.STATE_PAUSED, 0L, 1f)
+                .build()
+            session.setPlaybackState(state)
+            session.isActive = true
+            mediaSession = session
+        }.onFailure { t ->
+            Log.w(TAG, "MediaSession setup failed", t)
+        }
     }
 
     private fun releaseMediaSession() {
@@ -618,10 +702,10 @@ class AlwaysListeningService : Service() {
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "Always Listening",
+            "BigMoe Voice",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Controls for Always Listening wake word and Exit."
+            description = "Ongoing BigMoe Voice controls for Always Listening and Exit."
             setShowBadge(false)
         }
         notificationManager.createNotificationChannel(channel)
@@ -653,7 +737,7 @@ class AlwaysListeningService : Service() {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
         )
 
-        val toggleLabel = if (turns.armed) "Always Listening OFF" else "Always Listening ON"
+        val toggleLabel = if (turns.armed) "Always Listening: OFF" else "Always Listening: ON"
         val toggleIcon = if (turns.armed) R.drawable.ic_stop else R.drawable.ic_mic
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
@@ -670,17 +754,43 @@ class AlwaysListeningService : Service() {
             .build()
     }
 
-    private fun promoteForeground() {
-        val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+    private fun promoteForeground(requireMic: Boolean): Boolean {
+        val type = if (requireMic) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+            } else {
+                0
+            }
         } else {
-            0
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                0
+            }
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
+        return try {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), type)
+            foregroundHasMic = requireMic
+            true
+        } catch (t: Throwable) {
+            Log.e(TAG, "startForeground(requireMic=$requireMic, type=$type) failed", t)
+            if (requireMic) {
+                val fallbackType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                } else {
+                    0
+                }
+                runCatching {
+                    ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(), fallbackType)
+                    foregroundHasMic = false
+                }
+            }
+            false
+        }
     }
 
     private fun updateNotification() {
-        notificationManager.notify(NOTIFICATION_ID, buildNotification())
+        runCatching { notificationManager.notify(NOTIFICATION_ID, buildNotification()) }
     }
 
     private fun cleanupAll() {
@@ -691,10 +801,11 @@ class AlwaysListeningService : Service() {
         kws.release()
         releaseMediaSession()
         releaseBluetoothMic()
+        foregroundHasMic = false
         AlwaysListening.updateRuntime(
             running = false,
             phase = AlwaysListeningTurns.Phase.STOPPED,
-            status = "Off",
+            status = "Always Listening: OFF",
         )
         scope.cancel()
     }
@@ -704,6 +815,7 @@ class AlwaysListeningService : Service() {
         private const val CHANNEL_ID = "bigmoe_always_listening"
         private const val NOTIFICATION_ID = 4401
 
+        const val ACTION_ENSURE_RUNNING = "com.atlas.bigmoe.action.ALWAYS_LISTENING_ENSURE"
         const val ACTION_START_ARMED = "com.atlas.bigmoe.action.ALWAYS_LISTENING_START"
         const val ACTION_PAUSE = "com.atlas.bigmoe.action.ALWAYS_LISTENING_PAUSE"
         const val ACTION_TOGGLE = "com.atlas.bigmoe.action.ALWAYS_LISTENING_TOGGLE"

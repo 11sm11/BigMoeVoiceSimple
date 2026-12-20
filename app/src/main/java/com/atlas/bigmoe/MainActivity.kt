@@ -1,9 +1,13 @@
 package com.atlas.bigmoe
 
+import android.Manifest
+import android.content.Intent
+import android.os.Build
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.setContent
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
@@ -29,6 +33,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import com.atlas.bigmoe.chat.Chat
 import com.atlas.bigmoe.engine.Server
 import com.atlas.bigmoe.ui.BmoeTheme
@@ -38,7 +43,6 @@ import com.atlas.bigmoe.ui.SettingsScreen
 import com.atlas.bigmoe.ui.SystemDarkPalette
 import com.atlas.bigmoe.ui.SystemLightPalette
 import com.atlas.bigmoe.ui.paletteById
-import androidx.lifecycle.lifecycleScope
 import com.atlas.bigmoe.voice.AlwaysListening
 import com.atlas.bigmoe.voice.Voice
 import kotlinx.coroutines.launch
@@ -49,6 +53,19 @@ import kotlinx.coroutines.launch
  * DarkProof's voice, and Settings. No model runs on the phone.
  */
 class MainActivity : ComponentActivity() {
+    private val requestNotifPermission =
+        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+            AlwaysListening.ensureNotificationRunning(this)
+        }
+
+    private val requestAlwaysListeningPermissions =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+            val micOk = results[Manifest.permission.RECORD_AUDIO] == true || AlwaysListening.hasMicPermission(this)
+            if (micOk) {
+                AlwaysListening.setEnabled(this, true)
+            }
+        }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Chat.init(this)
@@ -58,6 +75,15 @@ class MainActivity : ComponentActivity() {
         lifecycleScope.launch {
             AlwaysListening.exitEvents.collect { finishAndRemoveTask() }
         }
+        // Start the ongoing notification bar whenever the app is running (matching Vocal MOE).
+        AlwaysListening.ensureNotificationRunning(this)
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+            AlwaysListening.needsNotificationPermission(this) &&
+            !intent.getBooleanExtra(EXTRA_REQUEST_ALWAYS_LISTENING, false)
+        ) {
+            requestNotifPermission.launch(Manifest.permission.POST_NOTIFICATIONS)
+        }
+        handleAlwaysListeningIntent(intent)
         Server.autoSignIn(this)
         setContent {
             BmoeTheme(paletteById(if (isSystemInDarkTheme()) SystemDarkPalette else SystemLightPalette)) {
@@ -66,10 +92,37 @@ class MainActivity : ComponentActivity() {
         }
     }
 
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleAlwaysListeningIntent(intent)
+    }
+
+    private fun handleAlwaysListeningIntent(intent: Intent?) {
+        if (intent?.getBooleanExtra(EXTRA_REQUEST_ALWAYS_LISTENING, false) != true) return
+        intent.removeExtra(EXTRA_REQUEST_ALWAYS_LISTENING)
+        val needed = ArrayList<String>()
+        if (!AlwaysListening.hasMicPermission(this)) needed.add(Manifest.permission.RECORD_AUDIO)
+        if (AlwaysListening.needsNotificationPermission(this)) needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (Voice.needsBtPermission(this)) {
+            Voice.markBtAsked(this)
+            needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (needed.isNotEmpty()) {
+            requestAlwaysListeningPermissions.launch(needed.toTypedArray())
+        } else {
+            AlwaysListening.setEnabled(this, true)
+        }
+    }
+
     // DarkProof voice: the recognizer and the TTS engine released with the Activity.
     override fun onDestroy() {
         if (!AlwaysListening.serviceRunning.value) Voice.shutdown()
         super.onDestroy()
+    }
+
+    companion object {
+        const val EXTRA_REQUEST_ALWAYS_LISTENING = "request_always_listening"
     }
 }
 

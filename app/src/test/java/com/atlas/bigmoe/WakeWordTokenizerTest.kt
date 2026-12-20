@@ -61,6 +61,11 @@ class WakeWordTokenizerTest {
             for (tok in tokens) {
                 assertTrue("Token '$tok' for '$phrase' missing from tokens.txt", tok in vocab)
             }
+            val formatted = WakeWordTokenizer.formatKeywordsFile(phrase, vocab)
+            assertTrue(
+                "Formatted keywords.txt for '$phrase' must pass Sherpa-ONNX EncodeBase validation: $formatted",
+                WakeWordTokenizer.isValidKeywordsSpec(formatted, vocab),
+            )
         }
     }
 
@@ -72,20 +77,33 @@ class WakeWordTokenizerTest {
     }
 
     @Test
-    fun formatsKeywordsFileWithDisplayNames() {
+    fun formatsKeywordsFileWithSherpaSafeDisplayNames() {
         val vocab = loadBundledVocab()
         val formatted = WakeWordTokenizer.formatKeywordsFile("hey atlas, atlas", vocab)
         val lines = formatted.lines()
         assertEquals(2, lines.size)
-        assertEquals("\u2581HE Y \u2581AT LA S @hey atlas", lines[0])
+        // Sherpa-ONNX splits keywords.txt lines on whitespace, so multi-word @labels must use '_'.
+        assertEquals("\u2581HE Y \u2581AT LA S @hey_atlas", lines[0])
         assertEquals("\u2581AT LA S @atlas", lines[1])
+        assertTrue(WakeWordTokenizer.isValidKeywordsSpec(formatted, vocab))
+        assertEquals("hey atlas", WakeWordTokenizer.displayKeyword("hey_atlas"))
+    }
+
+    @Test
+    fun rejectsUnescapedSpacesAfterAtSignInKeywordsSpec() {
+        val vocab = loadBundledVocab()
+        // Regression test: "@hey atlas" caused Sherpa-ONNX C++ EncodeBase to treat "atlas" as OOV
+        // and abort the process via SHERPA_ONNX_EXIT(-1).
+        assertFalse(WakeWordTokenizer.isValidKeywordsSpec("\u2581HE Y \u2581AT LA S @hey atlas", vocab))
+        assertTrue(WakeWordTokenizer.isValidKeywordsSpec("\u2581HE Y \u2581AT LA S @hey_atlas", vocab))
     }
 
     @Test
     fun blankInputFallsBackToDefaultWakeWords() {
         val vocab = loadBundledVocab()
         val formatted = WakeWordTokenizer.formatKeywordsFile("   ,  ", vocab)
-        assertTrue(formatted.contains("@hey atlas"))
+        assertTrue(formatted.contains("@hey_atlas"))
         assertTrue(formatted.contains("@atlas"))
+        assertTrue(WakeWordTokenizer.isValidKeywordsSpec(formatted, vocab))
     }
 }

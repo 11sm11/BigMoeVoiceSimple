@@ -16,16 +16,18 @@ import com.k2fsa.sherpa.onnx.OnlineStream
 import com.k2fsa.sherpa.onnx.OnlineTransducerModelConfig
 import java.io.File
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * On-device Sherpa-ONNX Keyword Spotter (GigaSpeech 3.3M int8 Zipformer) running over AudioRecord.
  * Copies the bundled assets once to `filesDir/kws`, writes the user's dynamic `keywords.txt`,
- * and runs streaming 16 kHz mono audio on a dedicated low-priority thread.
+ * and runs model init + streaming 16 kHz mono audio on a dedicated background thread.
  */
 class KwsEngine(private val appContext: Context) {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val lock = Any()
     private val running = AtomicBoolean(false)
+    private val generation = AtomicLong(0L)
 
     private var vocab: Set<String> = emptySet()
     private var spotter: KeywordSpotter? = null
@@ -37,7 +39,7 @@ class KwsEngine(private val appContext: Context) {
     private var activeThreshold: Float = -1f
 
     /**
-     * Starts (or restarts) streaming wake-word detection.
+     * Starts (or restarts) streaming wake-word detection on a background thread.
      * Immediately stops AudioRecord before invoking [onDetected] so Settings STT can own the mic cleanly.
      */
     fun start(
@@ -48,31 +50,17 @@ class KwsEngine(private val appContext: Context) {
         onError: (String) -> Unit,
     ) {
         stopListening()
-        val kwsDir = try {
-            ensureModelFiles()
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to prepare KWS model files", t)
-            mainHandler.post { onError("Could not load wake-word model: ${t.message ?: "storage error"}") }
-            return
-        }
-
-        val keywordsSpec = WakeWordTokenizer.formatKeywordsFile(wakeWordsRaw, vocab)
-        if (keywordsSpec.isBlank()) {
-            mainHandler.post { onError("Add at least one English wake word in Settings.") }
-            return
-        }
-
-        try {
-            ensureSpotter(kwsDir, keywordsSpec, threshold)
-        } catch (t: Throwable) {
-            Log.e(TAG, "Failed to initialize Sherpa-ONNX KeywordSpotter", t)
-            mainHandler.post { onError("Wake-word engine failed to start: ${t.message ?: "init error"}") }
-            return
-        }
-
+        val gen = generation.incrementAndGet()
         running.set(true)
         val t = Thread({
-            runAudioLoop(useCommunicationSource, onDetected, onError)
+            runStartAndAudioLoop(
+                gen = gen,
+                wakeWordsRaw = wakeWordsRaw,
+                threshold = threshold,
+                useCommunicationSource = useCommunicationSource,
+                onDetected = onDetected,
+                onError = onError,
+            )
         }, "bigmoe-kws-audio")
         t.priority = Thread.NORM_PRIORITY
         synchronized(lock) { worker = t }
@@ -81,6 +69,7 @@ class KwsEngine(private val appContext: Context) {
 
     /** Stops AudioRecord immediately without tearing down the loaded ONNX model. */
     fun stopListening() {
+        generation.incrementAndGet()
         running.set(false)
         val oldRecord: AudioRecord?
         val oldWorker: Thread?
@@ -93,7 +82,7 @@ class KwsEngine(private val appContext: Context) {
         runCatching { oldRecord?.stop() }
         runCatching { oldRecord?.release() }
         if (oldWorker != null && oldWorker !== Thread.currentThread()) {
-            runCatching { oldWorker.join(400) }
+            runCatching { oldWorker.join(500) }
         }
     }
 
@@ -108,6 +97,58 @@ class KwsEngine(private val appContext: Context) {
             activeKeywordsSpec = ""
             activeThreshold = -1f
         }
+    }
+
+    private fun isCurrent(gen: Long): Boolean = running.get() && generation.get() == gen
+
+    private fun postErrorIfCurrent(gen: Long, onError: (String) -> Unit, msg: String) {
+        if (generation.get() != gen) return
+        running.set(false)
+        mainHandler.post {
+            if (generation.get() == gen) onError(msg)
+        }
+    }
+
+    private fun runStartAndAudioLoop(
+        gen: Long,
+        wakeWordsRaw: String,
+        threshold: Float,
+        useCommunicationSource: Boolean,
+        onDetected: (String) -> Unit,
+        onError: (String) -> Unit,
+    ) {
+        val kwsDir = try {
+            ensureModelFiles()
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to prepare KWS model files", t)
+            postErrorIfCurrent(gen, onError, "Could not load wake-word model: ${t.message ?: "storage error"}")
+            return
+        }
+        if (!isCurrent(gen)) return
+
+        val keywordsSpec = try {
+            WakeWordTokenizer.formatKeywordsFile(wakeWordsRaw, vocab)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to format wake-word phrases", t)
+            postErrorIfCurrent(gen, onError, "Could not parse wake words: ${t.message ?: "invalid phrase"}")
+            return
+        }
+        if (keywordsSpec.isBlank() || !WakeWordTokenizer.isValidKeywordsSpec(keywordsSpec, vocab)) {
+            Log.e(TAG, "Invalid KWS keywords spec: $keywordsSpec")
+            postErrorIfCurrent(gen, onError, "Add at least one English wake word in Settings.")
+            return
+        }
+
+        try {
+            ensureSpotter(kwsDir, keywordsSpec, threshold)
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to initialize Sherpa-ONNX KeywordSpotter", t)
+            postErrorIfCurrent(gen, onError, "Wake-word engine failed to start: ${t.message ?: "init error"}")
+            return
+        }
+        if (!isCurrent(gen)) return
+
+        runAudioLoop(gen, useCommunicationSource, onDetected, onError)
     }
 
     private fun ensureModelFiles(): File {
@@ -173,6 +214,7 @@ class KwsEngine(private val appContext: Context) {
 
     @SuppressLint("MissingPermission")
     private fun runAudioLoop(
+        gen: Long,
         useCommunicationSource: Boolean,
         onDetected: (String) -> Unit,
         onError: (String) -> Unit,
@@ -183,8 +225,7 @@ class KwsEngine(private val appContext: Context) {
             AudioFormat.ENCODING_PCM_16BIT,
         )
         if (minBuf <= 0) {
-            running.set(false)
-            mainHandler.post { onError("Microphone audio format not supported.") }
+            postErrorIfCurrent(gen, onError, "Microphone audio format not supported.")
             return
         }
         val bufBytes = maxOf(minBuf * 2, CHUNK_SAMPLES * 2 * 4)
@@ -203,20 +244,18 @@ class KwsEngine(private val appContext: Context) {
             )
         } catch (t: Throwable) {
             Log.e(TAG, "AudioRecord creation failed", t)
-            running.set(false)
-            mainHandler.post { onError("Microphone permission or audio device unavailable.") }
+            postErrorIfCurrent(gen, onError, "Microphone permission or audio device unavailable.")
             return
         }
 
         if (recorder.state != AudioRecord.STATE_INITIALIZED) {
             runCatching { recorder.release() }
-            running.set(false)
-            mainHandler.post { onError("Could not initialize microphone for wake word.") }
+            postErrorIfCurrent(gen, onError, "Could not initialize microphone for wake word.")
             return
         }
 
         synchronized(lock) {
-            if (!running.get()) {
+            if (!isCurrent(gen)) {
                 runCatching { recorder.release() }
                 return
             }
@@ -228,10 +267,10 @@ class KwsEngine(private val appContext: Context) {
 
         try {
             recorder.startRecording()
-            while (running.get()) {
+            while (isCurrent(gen)) {
                 val read = recorder.read(pcm, 0, pcm.size)
                 if (read <= 0) {
-                    if (read < 0 && running.get()) {
+                    if (read < 0 && isCurrent(gen)) {
                         Thread.sleep(30)
                     }
                     continue
@@ -255,22 +294,24 @@ class KwsEngine(private val appContext: Context) {
                     kw
                 }
 
-                if (detected.isNotEmpty()) {
+                if (detected.isNotEmpty() && isCurrent(gen)) {
                     running.set(false)
                     runCatching { recorder.stop() }
                     runCatching { recorder.release() }
                     synchronized(lock) {
                         if (audioRecord === recorder) audioRecord = null
                     }
-                    mainHandler.post { onDetected(detected) }
+                    val readable = WakeWordTokenizer.displayKeyword(detected)
+                    mainHandler.post {
+                        if (generation.get() == gen) onDetected(readable)
+                    }
                     return
                 }
             }
         } catch (t: Throwable) {
-            if (running.get()) {
+            if (isCurrent(gen)) {
                 Log.e(TAG, "KWS audio loop error", t)
-                running.set(false)
-                mainHandler.post { onError("Wake-word listening stopped: ${t.message ?: "audio error"}") }
+                postErrorIfCurrent(gen, onError, "Wake-word listening stopped: ${t.message ?: "audio error"}")
             }
         } finally {
             runCatching { recorder.stop() }

@@ -5,6 +5,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
+import android.util.Log
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -18,6 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
  * Bluetooth headset mic routing, earbud button trigger, and follow-up window).
  */
 object AlwaysListening {
+    private const val TAG = "AlwaysListening"
     private const val PREFS = "darkproof_voice"
     private const val KEY_ENABLED = "always_listening_on"
     private const val KEY_WAKE_WORDS = "always_listening_wake_words"
@@ -55,7 +57,7 @@ object AlwaysListening {
     private val _phase = MutableStateFlow(AlwaysListeningTurns.Phase.STOPPED)
     val phase: StateFlow<AlwaysListeningTurns.Phase> = _phase.asStateFlow()
 
-    private val _statusText = MutableStateFlow("Off")
+    private val _statusText = MutableStateFlow("Always Listening: OFF")
     val statusText: StateFlow<String> = _statusText.asStateFlow()
 
     private val _lastError = MutableStateFlow<String?>(null)
@@ -85,6 +87,15 @@ object AlwaysListening {
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
             ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
 
+    /**
+     * Ensures the ongoing BigMoe Voice notification service is running whenever the app is open
+     * (matching Vocal MOE's always-present notification bar), without requiring mic permission
+     * while Always Listening is OFF.
+     */
+    fun ensureNotificationRunning(ctx: Context) {
+        startServiceAction(ctx.applicationContext, AlwaysListeningService.ACTION_ENSURE_RUNNING)
+    }
+
     fun setEnabled(ctx: Context, on: Boolean) {
         val app = ctx.applicationContext
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_ENABLED, on).apply()
@@ -92,7 +103,7 @@ object AlwaysListening {
         _lastError.value = null
         if (on) {
             startServiceAction(app, AlwaysListeningService.ACTION_START_ARMED)
-        } else if (_serviceRunning.value) {
+        } else {
             startServiceAction(app, AlwaysListeningService.ACTION_PAUSE)
         }
     }
@@ -176,10 +187,15 @@ object AlwaysListening {
 
     private fun startServiceAction(app: Context, action: String) {
         val intent = Intent(app, AlwaysListeningService::class.java).setAction(action)
-        if (_serviceRunning.value) {
-            app.startService(intent)
-        } else {
-            ContextCompat.startForegroundService(app, intent)
+        runCatching {
+            if (_serviceRunning.value) {
+                app.startService(intent)
+            } else {
+                ContextCompat.startForegroundService(app, intent)
+            }
+        }.onFailure { t ->
+            Log.e(TAG, "Failed to start AlwaysListeningService for action $action", t)
+            _lastError.value = "Could not start Always Listening service: ${t.message ?: "permission/background limit"}"
         }
     }
 }
