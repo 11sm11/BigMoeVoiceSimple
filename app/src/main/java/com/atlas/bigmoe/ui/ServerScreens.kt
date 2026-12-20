@@ -72,6 +72,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     val ctx = LocalContext.current
     val server by Server.state.collectAsStateWithLifecycle()
     var voiceOpen by rememberSaveable { mutableStateOf(true) }
+    var alwaysListeningOpen by rememberSaveable { mutableStateOf(true) }
     Column(modifier.fillMaxSize()) {
         TopAppBar(title = { Text("Settings") }, colors = shellTopBarColors())
         Column(
@@ -95,6 +96,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                 }
             }
             VoiceSection(voiceOpen) { voiceOpen = !voiceOpen }
+            AlwaysListeningSection(alwaysListeningOpen) { alwaysListeningOpen = !alwaysListeningOpen }
         }
     }
 }

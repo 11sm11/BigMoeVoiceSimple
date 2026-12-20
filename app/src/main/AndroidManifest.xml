@@ -1,6 +1,10 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.RECORD_AUDIO"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <!-- Voice (from DarkProof v8): a Bluetooth headset's microphone for speech input (voice/Voice.kt). Android 12+ asks for
          BLUETOOTH_CONNECT when the microphone is first used; older phones need BLUETOOTH. Denied: the phone's mic is used. -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>
@@ -27,5 +31,9 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+            <service
+            android:name=".voice.AlwaysListeningService"
+            android:exported="false"
+            android:foregroundServiceType="microphone"/>
     </application>
 </manifest>

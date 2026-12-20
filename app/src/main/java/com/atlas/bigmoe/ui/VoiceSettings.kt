@@ -21,7 +21,19 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import android.Manifest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import com.atlas.bigmoe.voice.AlwaysListening
 import com.atlas.bigmoe.voice.Voice
+import com.atlas.bigmoe.voice.WakeWordTokenizer
 
 /**
  * DarkProof voice: Settings > Input/Output Audio: which engine reads a reply aloud and which one
@@ -96,5 +108,129 @@ private fun VoiceChoice(label: String, help: String, selected: Boolean, onPick: 
             Text(label, fontSize = 15.sp)
             Text(help, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+    }
+}
+
+
+@Composable
+fun AlwaysListeningSection(open: Boolean, onToggle: () -> Unit) {
+    val ctx = LocalContext.current
+    val enabled by AlwaysListening.enabled.collectAsStateWithLifecycle()
+    val wakeWords by AlwaysListening.wakeWords.collectAsStateWithLifecycle()
+    val earbudButton by AlwaysListening.earbudButton.collectAsStateWithLifecycle()
+    val followUpEnabled by AlwaysListening.followUpEnabled.collectAsStateWithLifecycle()
+    val followUpSeconds by AlwaysListening.followUpSeconds.collectAsStateWithLifecycle()
+    val threshold by AlwaysListening.threshold.collectAsStateWithLifecycle()
+    val statusText by AlwaysListening.statusText.collectAsStateWithLifecycle()
+    val lastError by AlwaysListening.lastError.collectAsStateWithLifecycle()
+
+    var wakeDraft by remember(wakeWords) { mutableStateOf(wakeWords) }
+    var pendingArm by remember { mutableStateOf(false) }
+
+    val askPerms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
+        val micOk = results[Manifest.permission.RECORD_AUDIO] == true || AlwaysListening.hasMicPermission(ctx)
+        if (pendingArm && micOk) {
+            AlwaysListening.setEnabled(ctx, true)
+        }
+        pendingArm = false
+    }
+
+    fun enableWithPermissions() {
+        val needed = ArrayList<String>()
+        if (!AlwaysListening.hasMicPermission(ctx)) needed.add(Manifest.permission.RECORD_AUDIO)
+        if (AlwaysListening.needsNotificationPermission(ctx)) needed.add(Manifest.permission.POST_NOTIFICATIONS)
+        if (Voice.needsBtPermission(ctx)) {
+            Voice.markBtAsked(ctx)
+            needed.add(Manifest.permission.BLUETOOTH_CONNECT)
+        }
+        if (needed.isNotEmpty()) {
+            pendingArm = true
+            askPerms.launch(needed.toTypedArray())
+        } else {
+            AlwaysListening.setEnabled(ctx, true)
+        }
+    }
+
+    BmoeCard(padding = 12.dp) {
+        Column(Modifier.fillMaxWidth().clickable(onClick = onToggle)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("Always Listening", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
+                Text(
+                    if (enabled) "ON" else "OFF",
+                    fontSize = 13.sp,
+                    color = if (enabled) okColor() else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(if (open) "v" else ">", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Hint(if (enabled) statusText else "Hands-free wake word with Sherpa-ONNX, Bluetooth headset mic, and notification controls.")
+        }
+        if (!open) return@BmoeCard
+
+        SwitchRow(
+            "Always Listening",
+            "Listen continuously for your wake word in the background and show notification bar controls (ON/OFF and Exit).",
+            enabled,
+        ) { on ->
+            if (on) enableWithPermissions() else AlwaysListening.setEnabled(ctx, false)
+        }
+
+        if (!lastError.isNullOrBlank()) {
+            Text(lastError!!, fontSize = 12.sp, color = tokens.err)
+        }
+
+        OutlinedTextField(
+            value = wakeDraft,
+            onValueChange = { wakeDraft = it },
+            label = { Text("Wake words") },
+            placeholder = { Text(WakeWordTokenizer.DEFAULT_WAKE_WORDS) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "Comma-separated phrases (e.g. hey atlas, atlas).",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (wakeDraft.trim() != wakeWords.trim()) {
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = { AlwaysListening.setWakeWords(ctx, wakeDraft) },
+                    shape = Corner,
+                ) { Text("Apply") }
+            }
+        }
+
+        SwitchRow(
+            "Earbud button trigger",
+            "Tap your Bluetooth headset/earbud button to wake immediately, even when voice wake is paused.",
+            earbudButton,
+        ) { AlwaysListening.setEarbudButton(ctx, it) }
+
+        SwitchRow(
+            "Follow-up window (${followUpSeconds}s)",
+            "Stay open for ${followUpSeconds} seconds after each answer so you can reply without repeating the wake word.",
+            followUpEnabled,
+        ) { AlwaysListening.setFollowUpEnabled(ctx, it) }
+
+        Text("Wake sensitivity", fontWeight = FontWeight.Bold, fontSize = 13.sp, modifier = Modifier.padding(top = 4.dp))
+        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val presets = listOf(
+                "Low" to AlwaysListening.THRESHOLD_LOW,
+                "Balanced" to AlwaysListening.THRESHOLD_BALANCED,
+                "High" to AlwaysListening.THRESHOLD_HIGH,
+            )
+            presets.forEach { (label, value) ->
+                val selected = kotlin.math.abs(threshold - value) < 0.03f
+                FilterChip(
+                    selected = selected,
+                    onClick = { AlwaysListening.setThreshold(ctx, value) },
+                    label = { Text(label) },
+                )
+            }
+        }
+        Hint("Uses on-device Sherpa-ONNX for wake word detection, then hands off to your Input/Output Audio STT and TTS settings.")
     }
 }

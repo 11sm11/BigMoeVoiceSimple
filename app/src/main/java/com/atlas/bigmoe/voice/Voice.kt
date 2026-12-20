@@ -322,6 +322,7 @@ object Voice {
 
     /** A headset's microphone can be used now: the switch is on, the permission given, a headset connected, and no call going. */
     private fun btWanted(ctx: Context): Boolean = runCatching {
+        if (AlwaysListening.holdsBluetooth.value) return@runCatching false
         if (!_btMic.value || !btPermitted(ctx)) return@runCatching false
         val am = ctx.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return@runCatching false
         if (am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_IN_COMMUNICATION) return@runCatching false
@@ -565,6 +566,8 @@ object Voice {
         onTransient: ((Int) -> Unit)? = null,
         // DarkProof voice: the Whisper pop-up was closed without words (else this falls back to [onNothing]).
         onDismissed: (() -> Unit)? = null,
+        // Always Listening background wake: fall back to SpeechRecognizer when Whisper's pop-up Activity cannot open.
+        allowBackgroundFallback: Boolean = false,
     ) {
         stopSpeaking()
         val whisper = _sttEngine.value == STT_WHISPER
@@ -588,7 +591,8 @@ object Voice {
         // DarkProof voice: Whisper listens in its own pop-up (its recognize screen, on top of this one):
         // a background service may not use the microphone under Android's while-in-use rule. Android's
         // own recognizer keeps the in-app path below.
-        if (whisper) {
+        val useWhisperPopup = whisper && (whisperLaunch != null || !allowBackgroundFallback)
+        if (useWhisperPopup) {
             val launch = whisperLaunch
             if (launch == null) {
                 onProblem("Whisper opens over the chat: open the chat screen first.")

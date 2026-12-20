@@ -38,7 +38,10 @@ import com.atlas.bigmoe.ui.SettingsScreen
 import com.atlas.bigmoe.ui.SystemDarkPalette
 import com.atlas.bigmoe.ui.SystemLightPalette
 import com.atlas.bigmoe.ui.paletteById
+import androidx.lifecycle.lifecycleScope
+import com.atlas.bigmoe.voice.AlwaysListening
 import com.atlas.bigmoe.voice.Voice
+import kotlinx.coroutines.launch
 
 /**
  * BigMo Voice: a voice and text client of a BigMo server on another computer. On
@@ -51,6 +54,10 @@ class MainActivity : ComponentActivity() {
         Chat.init(this)
         // DarkProof voice: follows the chat to read finished replies aloud (off by default).
         Voice.init(this)
+        AlwaysListening.init(this)
+        lifecycleScope.launch {
+            AlwaysListening.exitEvents.collect { finishAndRemoveTask() }
+        }
         Server.autoSignIn(this)
         setContent {
             BmoeTheme(paletteById(if (isSystemInDarkTheme()) SystemDarkPalette else SystemLightPalette)) {
@@ -61,7 +68,7 @@ class MainActivity : ComponentActivity() {
 
     // DarkProof voice: the recognizer and the TTS engine released with the Activity.
     override fun onDestroy() {
-        Voice.shutdown()
+        if (!AlwaysListening.serviceRunning.value) Voice.shutdown()
         super.onDestroy()
     }
 }
