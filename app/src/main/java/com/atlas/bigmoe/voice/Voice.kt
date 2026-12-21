@@ -473,15 +473,72 @@ object Voice {
             return
         }
         created.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            override fun onStart(utteranceId: String?) { _speaking.value = true }
+            // Always Listening wake cue: its own utterance, kept out of [speaking] and the turn tracking.
+            override fun onStart(utteranceId: String?) { if (!isCue(utteranceId)) _speaking.value = true }
             // DarkProof voice: the last chunk read (or failed) ends the turn, for call mode.
-            override fun onDone(utteranceId: String?) { utteranceEnded(utteranceId) }
+            override fun onDone(utteranceId: String?) { if (!cueEnded(utteranceId)) utteranceEnded(utteranceId) }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { utteranceEnded(utteranceId) }
-            override fun onError(utteranceId: String?, errorCode: Int) { utteranceEnded(utteranceId) }
-            override fun onStop(utteranceId: String?, interrupted: Boolean) { _speaking.value = false }
+            override fun onError(utteranceId: String?) { if (!cueEnded(utteranceId)) utteranceEnded(utteranceId) }
+            override fun onError(utteranceId: String?, errorCode: Int) { if (!cueEnded(utteranceId)) utteranceEnded(utteranceId) }
+            override fun onStop(utteranceId: String?, interrupted: Boolean) { if (!cueEnded(utteranceId)) _speaking.value = false }
         })
         tts = created
+    }
+
+    // Always Listening wake cue: the utterance id being spoken as the cue, and who waits for it to finish.
+    @Volatile private var cueId: String? = null
+    @Volatile private var cueDone: CompletableDeferred<Unit>? = null
+
+    private fun isCue(id: String?): Boolean = id != null && id.startsWith(CUE_PREFIX)
+
+    /** A cue utterance ended, failed or was stopped: wakes whoever waits. True when [id] was a cue. */
+    private fun cueEnded(id: String?): Boolean {
+        if (!isCue(id)) return false
+        if (id == cueId) cueDone?.complete(Unit)
+        return true
+    }
+
+    /**
+     * Always Listening: speaks the short wake response ([text]) in the configured TTS engine and voice,
+     * over the normal media audio, and returns once it has finished. It never touches [speaking],
+     * [turnEnd] or the streamed-reply tracking, so chat replies and call mode are unaffected.
+     * Waits at most [CUE_READY_TIMEOUT_MS] for the engine to start and [CUE_TIMEOUT_MS] for the cue itself,
+     * so it can never hang; if the engine is missing it simply returns. Main thread.
+     */
+    suspend fun speakCue(ctx: Context, text: String) {
+        val cue = text.trim()
+        if (cue.isEmpty()) return
+        if (appCtx == null) appCtx = ctx.applicationContext
+        ensureTts()
+        val readyBy = System.currentTimeMillis() + CUE_READY_TIMEOUT_MS
+        while (!ttsReady && !ttsFailed && tts != null && System.currentTimeMillis() < readyBy) delay(50)
+        val t = tts
+        if (t == null || !ttsReady || ttsFailed) return
+        val id = CUE_PREFIX + System.currentTimeMillis()
+        val done = CompletableDeferred<Unit>()
+        cueId = id
+        cueDone = done
+        try {
+            // Media audio (the same path as spoken replies), so a Bluetooth headset plays it.
+            runCatching {
+                t.setAudioAttributes(
+                    android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SPEECH)
+                        .build(),
+                )
+            }
+            if (t.speak(cue, TextToSpeech.QUEUE_FLUSH, null, id) != TextToSpeech.SUCCESS) return
+            withTimeoutOrNull(CUE_TIMEOUT_MS) { done.await() }
+        } catch (e: CancellationException) {
+            if (cueId == id) runCatching { t.stop() }
+            throw e
+        } finally {
+            if (cueId == id) {
+                cueId = null
+                cueDone = null
+            }
+        }
     }
 
     /** An utterance was read or failed: the last one of the turn ends it; the last streamed one is remembered as played. */
@@ -793,6 +850,11 @@ object Voice {
         collector = null
     }
 }
+
+/** Always Listening wake cue utterance ids start with this. */
+private const val CUE_PREFIX = "bigmoe-cue-"
+private const val CUE_READY_TIMEOUT_MS = 3000L
+private const val CUE_TIMEOUT_MS = 6000L
 
 /** Under TextToSpeech.getMaxSpeechInputLength() (4000 on current Android), with room to spare. */
 private const val SPEAK_CAP = 3500

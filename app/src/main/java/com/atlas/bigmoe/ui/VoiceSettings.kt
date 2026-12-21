@@ -117,6 +117,7 @@ fun AlwaysListeningSection(open: Boolean, onToggle: () -> Unit) {
     val ctx = LocalContext.current
     val enabled by AlwaysListening.enabled.collectAsStateWithLifecycle()
     val wakeWords by AlwaysListening.wakeWords.collectAsStateWithLifecycle()
+    val wakeResponse by AlwaysListening.wakeResponse.collectAsStateWithLifecycle()
     val earbudButton by AlwaysListening.earbudButton.collectAsStateWithLifecycle()
     val followUpEnabled by AlwaysListening.followUpEnabled.collectAsStateWithLifecycle()
     val followUpSeconds by AlwaysListening.followUpSeconds.collectAsStateWithLifecycle()
@@ -125,6 +126,7 @@ fun AlwaysListeningSection(open: Boolean, onToggle: () -> Unit) {
     val lastError by AlwaysListening.lastError.collectAsStateWithLifecycle()
 
     var wakeDraft by remember(wakeWords) { mutableStateOf(wakeWords) }
+    var wakeResponseDraft by remember(wakeResponse) { mutableStateOf(wakeResponse) }
     var pendingArm by remember { mutableStateOf(false) }
 
     val askPerms = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { results ->
@@ -198,6 +200,30 @@ fun AlwaysListeningSection(open: Boolean, onToggle: () -> Unit) {
                 Spacer(Modifier.width(8.dp))
                 OutlinedButton(
                     onClick = { AlwaysListening.setWakeWords(ctx, wakeDraft) },
+                    shape = Corner,
+                ) { Text("Apply") }
+            }
+        }
+
+        OutlinedTextField(
+            value = wakeResponseDraft,
+            onValueChange = { wakeResponseDraft = it },
+            label = { Text("Wake response") },
+            placeholder = { Text(AlwaysListening.DEFAULT_WAKE_RESPONSE) },
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
+            Text(
+                "Spoken after the wake word before the ready ding. Leave blank for ding only.",
+                fontSize = 12.sp,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                modifier = Modifier.weight(1f),
+            )
+            if (wakeResponseDraft.trim() != wakeResponse.trim()) {
+                Spacer(Modifier.width(8.dp))
+                OutlinedButton(
+                    onClick = { AlwaysListening.setWakeResponse(ctx, wakeResponseDraft) },
                     shape = Corner,
                 ) { Text("Apply") }
             }

@@ -368,26 +368,32 @@ class AlwaysListeningService : Service() {
             if (playChime) {
                 Voice.speaking.first { !it }
             }
-            // Bluetooth headset: make sure the headset mic link (call mode) is open, and give the headset
-            // time to finish switching before the "ready to talk" chime and the microphone start.
-            val wasHeld = btHeld
-            routeBluetoothMicIfAvailable()
-            if (!wasHeld && btHeld) {
-                delay(BT_SWITCH_SETTLE_MS)
-            } else if (playChime && !isFollowUp) {
-                delay(HAL_SETTLE_MS)
-            } else if (!playChime) {
+            fun stillInTurn() =
+                turns.phase == AlwaysListeningTurns.Phase.LISTENING || turns.phase == AlwaysListeningTurns.Phase.FOLLOW_UP
+
+            if (playChime) {
+                // Bluetooth headset: nothing plays while the headset mic link (call mode) is held, so the
+                // spoken cue and the ding play over normal media audio with the link released.
+                if (!isFollowUp) {
+                    val wasHeld = btHeld
+                    releaseBluetoothMic()
+                    if (wasHeld) delay(BT_WAKE_RELEASE_SETTLE_MS)
+                    if (!stillInTurn()) return@launch
+                    val cue = AlwaysListening.wakeResponse.value.trim()
+                    if (cue.isNotEmpty()) {
+                        Voice.speakCue(this@AlwaysListeningService, cue)
+                        if (!stillInTurn()) return@launch
+                    }
+                }
+                // Follow-up: the reply just finished over media audio, so the headset is already in media mode.
+                playChimeTone(isFollowUp)
+                if (!stillInTurn()) return@launch
+            } else {
                 delay(RETRY_DELAY_MS)
             }
-            if (turns.phase != AlwaysListeningTurns.Phase.LISTENING && turns.phase != AlwaysListeningTurns.Phase.FOLLOW_UP) {
-                return@launch
-            }
-            if (playChime) {
-                playChimeTone(isFollowUp)
-            }
-            if (turns.phase != AlwaysListeningTurns.Phase.LISTENING && turns.phase != AlwaysListeningTurns.Phase.FOLLOW_UP) {
-                return@launch
-            }
+
+            // The ding is the cue to start talking: take the headset mic and listen right away.
+            routeBluetoothMicIfAvailable()
 
             if (isFollowUp) {
                 followUpTimeoutJob?.cancel()
@@ -702,15 +708,15 @@ class AlwaysListeningService : Service() {
     }
 
     /**
-     * "Ready to talk" chime: a short rising two-note tink (880 -> 1175 Hz) after the wake word,
-     * or a single crisp 1046 Hz ding when the follow-up window opens. Played with an AudioTrack so
-     * it goes straight into a Bluetooth headset: USAGE_VOICE_COMMUNICATION while the headset mic
-     * link (call mode) is held, USAGE_MEDIA otherwise (and on the phone speaker).
+     * "Ready to talk" ding: a short rising two-note tink (880 -> 1175 Hz) after the wake word (and the
+     * spoken wake response), or a single crisp 1046 Hz ding when the follow-up window opens. Always
+     * played as media audio (USAGE_MEDIA): some Bluetooth headsets play nothing while the headset mic
+     * link (call mode) is held, so the link is released before this plays.
      */
     private suspend fun playChimeTone(isFollowUp: Boolean) {
         val notes = if (isFollowUp) listOf(1046.5 to 140) else listOf(880.0 to 70, 1174.7 to 90)
         val pcm = synthesizeChime(notes)
-        val usage = if (btHeld) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
+        val usage = AudioAttributes.USAGE_MEDIA
         val track = runCatching {
             AudioTrack.Builder()
                 .setAudioAttributes(
@@ -761,7 +767,7 @@ class AlwaysListeningService : Service() {
     }
 
     private suspend fun playChimeFallback(isFollowUp: Boolean) {
-        val stream = if (btHeld) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
+        val stream = AudioManager.STREAM_MUSIC
         val toneType = if (isFollowUp) ToneGenerator.TONE_PROP_BEEP2 else ToneGenerator.TONE_PROP_BEEP
         val ms = if (isFollowUp) 120 else 160
         val tg = runCatching { ToneGenerator(stream, TONE_VOLUME) }.getOrNull() ?: return
@@ -915,6 +921,7 @@ class AlwaysListeningService : Service() {
         private const val RETRY_DELAY_MS = 500L
         private const val BT_SWITCH_SETTLE_MS = 450L
         private const val BT_RELEASE_SETTLE_MS = 250L
+        private const val BT_WAKE_RELEASE_SETTLE_MS = 350L
         private const val HAL_SETTLE_MS = 150L
         private const val CHIME_SAMPLE_RATE = 16000
         private const val CHIME_AMPLITUDE = 0.6

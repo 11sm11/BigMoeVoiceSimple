@@ -27,11 +27,14 @@ object AlwaysListening {
     private const val KEY_FOLLOW_UP = "always_listening_follow_up"
     private const val KEY_FOLLOW_UP_SEC = "always_listening_follow_up_sec"
     private const val KEY_THRESHOLD = "always_listening_threshold"
+    private const val KEY_WAKE_RESPONSE = "always_listening_wake_response"
 
     const val THRESHOLD_LOW = 0.40f
     const val THRESHOLD_BALANCED = 0.25f
     const val THRESHOLD_HIGH = 0.15f
     const val DEFAULT_FOLLOW_UP_SECONDS = 8
+    /** Spoken after the wake word, before the ready ding. Blank means ding only. */
+    const val DEFAULT_WAKE_RESPONSE = "I'm listening"
 
     private val _enabled = MutableStateFlow(false)
     val enabled: StateFlow<Boolean> = _enabled.asStateFlow()
@@ -50,6 +53,9 @@ object AlwaysListening {
 
     private val _threshold = MutableStateFlow(THRESHOLD_BALANCED)
     val threshold: StateFlow<Float> = _threshold.asStateFlow()
+
+    private val _wakeResponse = MutableStateFlow(DEFAULT_WAKE_RESPONSE)
+    val wakeResponse: StateFlow<String> = _wakeResponse.asStateFlow()
 
     private val _serviceRunning = MutableStateFlow(false)
     val serviceRunning: StateFlow<Boolean> = _serviceRunning.asStateFlow()
@@ -78,6 +84,7 @@ object AlwaysListening {
         _followUpEnabled.value = p.getBoolean(KEY_FOLLOW_UP, true)
         _followUpSeconds.value = p.getInt(KEY_FOLLOW_UP_SEC, DEFAULT_FOLLOW_UP_SECONDS).coerceIn(4, 20)
         _threshold.value = p.getFloat(KEY_THRESHOLD, THRESHOLD_BALANCED).coerceIn(0.05f, 0.80f)
+        _wakeResponse.value = (p.getString(KEY_WAKE_RESPONSE, DEFAULT_WAKE_RESPONSE) ?: DEFAULT_WAKE_RESPONSE).trim()
     }
 
     fun hasMicPermission(ctx: Context): Boolean =
@@ -116,6 +123,13 @@ object AlwaysListening {
         if (_serviceRunning.value) {
             startServiceAction(app, AlwaysListeningService.ACTION_RELOAD_CONFIG)
         }
+    }
+
+    /** Trimmed; blank is kept and turns the spoken wake cue off (ding only). */
+    fun setWakeResponse(ctx: Context, value: String) {
+        val cleaned = value.trim()
+        ctx.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_WAKE_RESPONSE, cleaned).apply()
+        _wakeResponse.value = cleaned
     }
 
     fun setEarbudButton(ctx: Context, on: Boolean) {
