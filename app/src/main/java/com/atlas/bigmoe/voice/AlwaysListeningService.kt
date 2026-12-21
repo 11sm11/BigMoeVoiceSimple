@@ -14,7 +14,10 @@ import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.media.AudioDeviceCallback
 import android.media.AudioDeviceInfo
+import android.media.AudioAttributes
+import android.media.AudioFormat
 import android.media.AudioManager
+import android.media.AudioTrack
 import android.media.ToneGenerator
 import android.media.session.MediaSession
 import android.media.session.PlaybackState
@@ -350,7 +353,6 @@ class AlwaysListeningService : Service() {
         stepJob?.cancel()
 
         acquireTurnWakeLock()
-        routeBluetoothMicIfAvailable()
 
         if (voiceWasOnBeforeTurn == null) {
             voiceWasOnBeforeTurn = Voice.enabled.value
@@ -365,9 +367,23 @@ class AlwaysListeningService : Service() {
         stepJob = scope.launch {
             if (playChime) {
                 Voice.speaking.first { !it }
-                playChimeTone(isFollowUp)
-            } else {
+            }
+            // Bluetooth headset: make sure the headset mic link (call mode) is open, and give the headset
+            // time to finish switching before the "ready to talk" chime and the microphone start.
+            val wasHeld = btHeld
+            routeBluetoothMicIfAvailable()
+            if (!wasHeld && btHeld) {
+                delay(BT_SWITCH_SETTLE_MS)
+            } else if (playChime && !isFollowUp) {
+                delay(HAL_SETTLE_MS)
+            } else if (!playChime) {
                 delay(RETRY_DELAY_MS)
+            }
+            if (turns.phase != AlwaysListeningTurns.Phase.LISTENING && turns.phase != AlwaysListeningTurns.Phase.FOLLOW_UP) {
+                return@launch
+            }
+            if (playChime) {
+                playChimeTone(isFollowUp)
             }
             if (turns.phase != AlwaysListeningTurns.Phase.LISTENING && turns.phase != AlwaysListeningTurns.Phase.FOLLOW_UP) {
                 return@launch
@@ -418,6 +434,7 @@ class AlwaysListeningService : Service() {
     private fun sendToChat(text: String) {
         // Bluetooth headset: let go of the headset mic link (call mode) so the ack tone and the spoken
         // reply play over the headset's normal media audio; standby or the follow-up takes it again.
+        val btWasHeld = btHeld
         releaseBluetoothMic()
         AlwaysListening.updateRuntime(running = true, phase = AlwaysListeningTurns.Phase.WAITING, status = "Thinking / Speaking…")
         updateNotification()
@@ -427,7 +444,10 @@ class AlwaysListeningService : Service() {
         watchReplyEnd()
 
         stepJob?.cancel()
-        stepJob = scope.launch { playAckTone() }
+        stepJob = scope.launch {
+            if (btWasHeld) delay(BT_RELEASE_SETTLE_MS)
+            playAckTone()
+        }
 
         Chat.send(text) { ok ->
             if (!ok) {
@@ -681,7 +701,66 @@ class AlwaysListeningService : Service() {
         wakeLock = null
     }
 
+    /**
+     * "Ready to talk" chime: a short rising two-note tink (880 -> 1175 Hz) after the wake word,
+     * or a single crisp 1046 Hz ding when the follow-up window opens. Played with an AudioTrack so
+     * it goes straight into a Bluetooth headset: USAGE_VOICE_COMMUNICATION while the headset mic
+     * link (call mode) is held, USAGE_MEDIA otherwise (and on the phone speaker).
+     */
     private suspend fun playChimeTone(isFollowUp: Boolean) {
+        val notes = if (isFollowUp) listOf(1046.5 to 140) else listOf(880.0 to 70, 1174.7 to 90)
+        val pcm = synthesizeChime(notes)
+        val usage = if (btHeld) AudioAttributes.USAGE_VOICE_COMMUNICATION else AudioAttributes.USAGE_MEDIA
+        val track = runCatching {
+            AudioTrack.Builder()
+                .setAudioAttributes(
+                    AudioAttributes.Builder()
+                        .setUsage(usage)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build(),
+                )
+                .setAudioFormat(
+                    AudioFormat.Builder()
+                        .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                        .setSampleRate(CHIME_SAMPLE_RATE)
+                        .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                        .build(),
+                )
+                .setBufferSizeInBytes(pcm.size * 2)
+                .setTransferMode(AudioTrack.MODE_STATIC)
+                .build()
+        }.getOrNull()
+        if (track == null || track.state != AudioTrack.STATE_INITIALIZED) {
+            runCatching { track?.release() }
+            playChimeFallback(isFollowUp)
+            return
+        }
+        try {
+            track.write(pcm, 0, pcm.size)
+            track.play()
+            delay(pcm.size * 1000L / CHIME_SAMPLE_RATE + 60L)
+        } finally {
+            runCatching { track.stop() }
+            runCatching { track.release() }
+        }
+    }
+
+    /** Sine-wave notes at 16 kHz mono PCM16, each with a smooth 8 ms fade-in and fade-out. */
+    private fun synthesizeChime(notes: List<Pair<Double, Int>>): ShortArray {
+        val fade = CHIME_SAMPLE_RATE * 8 / 1000
+        val out = ArrayList<Short>()
+        for ((freq, ms) in notes) {
+            val n = CHIME_SAMPLE_RATE * ms / 1000
+            for (i in 0 until n) {
+                val env = minOf(1.0, i.toDouble() / fade, (n - 1 - i).toDouble() / fade).coerceAtLeast(0.0)
+                val v = Math.sin(2.0 * Math.PI * freq * i / CHIME_SAMPLE_RATE) * env * CHIME_AMPLITUDE
+                out.add((v * Short.MAX_VALUE).toInt().toShort())
+            }
+        }
+        return out.toShortArray()
+    }
+
+    private suspend fun playChimeFallback(isFollowUp: Boolean) {
         val stream = if (btHeld) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
         val toneType = if (isFollowUp) ToneGenerator.TONE_PROP_BEEP2 else ToneGenerator.TONE_PROP_BEEP
         val ms = if (isFollowUp) 120 else 160
@@ -834,6 +913,11 @@ class AlwaysListeningService : Service() {
         private const val TONE_VOLUME = 65
         private const val TONE_TAIL_MS = 120L
         private const val RETRY_DELAY_MS = 500L
+        private const val BT_SWITCH_SETTLE_MS = 450L
+        private const val BT_RELEASE_SETTLE_MS = 250L
+        private const val HAL_SETTLE_MS = 150L
+        private const val CHIME_SAMPLE_RATE = 16000
+        private const val CHIME_AMPLITUDE = 0.6
         private const val WAKE_LOCK_TIMEOUT_MS = 120_000L
     }
 }
