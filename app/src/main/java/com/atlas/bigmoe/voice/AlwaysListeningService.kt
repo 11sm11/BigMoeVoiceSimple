@@ -304,6 +304,7 @@ class AlwaysListeningService : Service() {
     private fun startKwsStandby() {
         if (Call.active.value) {
             kws.stopListening()
+            releaseBluetoothMic()
             AlwaysListening.updateRuntime(running = true, phase = turns.phase, status = "Paused during call")
             updateNotification()
             return
@@ -415,6 +416,9 @@ class AlwaysListeningService : Service() {
     }
 
     private fun sendToChat(text: String) {
+        // Bluetooth headset: let go of the headset mic link (call mode) so the ack tone and the spoken
+        // reply play over the headset's normal media audio; standby or the follow-up takes it again.
+        releaseBluetoothMic()
         AlwaysListening.updateRuntime(running = true, phase = AlwaysListeningTurns.Phase.WAITING, status = "Thinking / Speaking…")
         updateNotification()
 
@@ -474,6 +478,10 @@ class AlwaysListeningService : Service() {
         callWatchJob?.cancel()
         callWatchJob = scope.launch {
             Call.active.collect { inCall ->
+                if (inCall) {
+                    // Bluetooth headset: let go of the headset mic link so Call mode can use the headset.
+                    releaseBluetoothMic()
+                }
                 if (inCall && turns.phase == AlwaysListeningTurns.Phase.STANDBY) {
                     kws.stopListening()
                     AlwaysListening.updateRuntime(status = "Paused during call")
