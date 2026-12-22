@@ -46,7 +46,7 @@ fun ConnectScreen(modifier: Modifier = Modifier) {
         )
         OutlinedTextField(
             value = key, onValueChange = { key = it }, singleLine = true,
-            label = { Text("Key") }, placeholder = { Text("The key Vocal MOE shows") },
+            label = { Text("Password or API key") }, placeholder = { Text("Chat password or admin API key from Vocal MOE") },
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             enabled = !server.connecting, modifier = Modifier.fillMaxWidth(),

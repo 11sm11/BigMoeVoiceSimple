@@ -153,7 +153,7 @@ object Server {
     }
 
     private fun signInProblem(t: Throwable): String = when {
-        t is ApiException && t.status == 401 -> "The server refused the key. Copy it again from Vocal MOE (Serve on the network)."
+        t is ApiException && t.status == 401 -> "The server refused the password or API key. Copy it again from Vocal MOE (Serve on the network)."
         t is ApiException && t.status == 403 -> "The server refused this client: " + t.message
         t is ApiException -> "The server answered: " + t.message
         t is ConnectException -> "Nothing answers at that address. Is Vocal MOE running, with Serve on the network on?"
