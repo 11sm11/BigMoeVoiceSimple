@@ -23,6 +23,24 @@ the phone talks to the server over your local network.
   - Presets and the active prompt are kept on the phone and survive app restarts; new chats start
     with the active prompt.
 - **Settings:** the BigMo server you are signed in to (with **Sign out**) and **Input/Output Audio**.
+- **Always Listening:** say a wake word (default "hey atlas, atlas") to start talking hands-free, also
+  from an earbud or headset button. It runs in a microphone foreground service with a notification
+  that has Always Listening ON/OFF and Exit, and keeps listening for a short follow-up window after
+  a reply.
+  - A ready-to-talk chime plays when it is your turn, including on Bluetooth headsets, and the
+    Bluetooth mic is released while a reply is spoken.
+  - The app can speak a wake response when it hears the wake word; the response is configurable in
+    Settings. Ready dings play over media audio.
+  - Settings has an **Always Listening** section: on/off, wake words, earbud trigger, follow-up
+    window, sensitivity and the wake response.
+- **Who's chatting?:** pick a person, or type a new name, from the chat top bar, the conversations
+  drawer or Settings, the same way as in Vocal MOE.
+  - New chats for that person are titled "Name · …" and the assistant is told who is chatting, so
+    each person's chats stay separate and show under the same person in Vocal MOE.
+  - Switching person opens that person's last chat, or a new one, across text, voice,
+    Always Listening and Call mode.
+  - The conversations drawer can show **Mine** or **All**, and the chosen person is remembered
+    across app restarts.
 - **New launcher icon:** a robot with speech bubbles.
 
 ## Requirements
@@ -47,7 +65,8 @@ AES-GCM key held by Android Keystore.
 
 ## Download
 
-Download the APK from the [Releases](../../releases) page and open it on your phone. Android may ask
+Download the latest APK, [`BigMoe-Voice-Simple-v1.10.apk`](https://github.com/11sm11/BigMoeVoiceSimple/releases/download/v1.10/BigMoe-Voice-Simple-v1.10.apk),
+from the [Releases](../../releases) page ([v1.10](https://github.com/11sm11/BigMoeVoiceSimple/releases/tag/v1.10)) and open it on your phone. Android may ask
 you to allow installs from the app you downloaded it with.
 
 ## Build from source
