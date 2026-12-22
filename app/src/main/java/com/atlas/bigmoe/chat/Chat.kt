@@ -343,7 +343,7 @@ object Chat {
         val up = Server.current.serverUp
         _state.update {
             it.copy(
-                error = if (up) "No model is loaded on the BigMo server." else "The BigMo server is not reachable.",
+                error = if (up) "No model is loaded on the Vocal MOE server." else "The Vocal MOE server is not reachable.",
                 errorCode = if (up) ApiException.CODE_NO_MODEL else "",
             )
         }

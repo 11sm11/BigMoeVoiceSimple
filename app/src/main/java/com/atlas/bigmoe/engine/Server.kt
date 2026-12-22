@@ -67,7 +67,7 @@ object Server {
     private var loop: Job? = null
 
     /** The client of the signed-in server; throws when there is none. */
-    fun api(): Api = client ?: throw ApiException(0, "Not signed in to a BigMo server.")
+    fun api(): Api = client ?: throw ApiException(0, "Not signed in to a Vocal MOE server.")
 
     // ── preferences ──
 
@@ -114,7 +114,7 @@ object Server {
         val app = ctx.applicationContext
         val base = normalize(url)
         if (base.isEmpty()) {
-            _state.update { it.copy(error = "Enter the BigMo server address.") }
+            _state.update { it.copy(error = "Enter the Vocal MOE server address.") }
             return
         }
         _state.update { it.copy(baseUrl = base, connecting = true, error = null) }
@@ -153,10 +153,10 @@ object Server {
     }
 
     private fun signInProblem(t: Throwable): String = when {
-        t is ApiException && t.status == 401 -> "The server refused the key. Copy it again from BigMo (Serve on the network)."
+        t is ApiException && t.status == 401 -> "The server refused the key. Copy it again from Vocal MOE (Serve on the network)."
         t is ApiException && t.status == 403 -> "The server refused this client: " + t.message
         t is ApiException -> "The server answered: " + t.message
-        t is ConnectException -> "Nothing answers at that address. Is BigMo running, with Serve on the network on?"
+        t is ConnectException -> "Nothing answers at that address. Is Vocal MOE running, with Serve on the network on?"
         t is SocketTimeoutException -> "The server did not answer in time."
         t is java.net.UnknownHostException -> "That address is not known on this network."
         else -> t.message?.takeIf { it.isNotBlank() } ?: t.javaClass.simpleName

@@ -1,8 +1,9 @@
-# BigMoe Voice Simple
+# Vocal MOE Remote
 
-A lightweight Android voice and chat client for a **BigMo** (BigMoeOnEdge) server running on
-another computer on your network, for example BigMo on a home PC. No model runs on the phone:
-the phone talks to the server over your local network.
+Vocal MOE Remote is a lightweight Android companion app for a
+[**Vocal MOE**](https://github.com/11sm11/Vocal-MOE) server that is switched on and serving on your
+network. It is designed for hands-free voice and quick chat from your phone. No model runs on the
+phone: the phone talks to the Vocal MOE server over your local network.
 
 ## Features
 
@@ -22,7 +23,7 @@ the phone talks to the server over your local network.
   - The delete button removes a saved preset.
   - Presets and the active prompt are kept on the phone and survive app restarts; new chats start
     with the active prompt.
-- **Settings:** the BigMo server you are signed in to (with **Sign out**) and **Input/Output Audio**.
+- **Settings:** the Vocal MOE server you are signed in to (with **Sign out**) and **Input/Output Audio**.
 - **Always Listening:** say a wake word (default "hey atlas, atlas") to start talking hands-free, also
   from an earbud or headset button. It runs in a microphone foreground service with a notification
   that has Always Listening ON/OFF and Exit, and keeps listening for a short follow-up window after
@@ -46,27 +47,27 @@ the phone talks to the server over your local network.
 ## Requirements
 
 - Android 8.0 (API 26) or newer.
-- A BigMo (BigMoeOnEdge) server running on a computer on the same network, with
-  **Serve on the network** turned on.
+- A [Vocal MOE](https://github.com/11sm11/Vocal-MOE) server that is switched on, on a computer
+  on the same network, with **Serve on the network** turned on.
 - Optional: the SherpaTTS app for offline speech output, and the Whisper app for offline speech input.
 
 ## Setup
 
-1. On the computer running BigMo, turn on **Serve on the network**. It shows the computer's
+1. On the computer running Vocal MOE, turn on **Serve on the network**. It shows the computer's
    address(es), like `http://<computer-address>:<port>`, and the key.
-2. Install the APK (see below) and open **BigMoe Voice Simple**.
+2. Install the APK (see below) and open **Vocal MOE Remote**.
 3. Enter the server address and key, and tap **Sign in**. With **Remember the key** checked, the app
    signs in by itself the next time it starts.
 4. Type a message, or use the microphone or call button to talk.
 
-The connection is plain HTTP on your local network, as BigMo serves it, so use a network you trust.
+The connection is plain HTTP on your local network, as Vocal MOE serves it, so use a network you trust.
 The address is stored in the app's private preferences; the key is stored encrypted with an
 AES-GCM key held by Android Keystore.
 
 ## Download
 
-Download the latest APK, [`BigMoe-Voice-Simple-v1.10.apk`](https://github.com/11sm11/BigMoeVoiceSimple/releases/download/v1.10/BigMoe-Voice-Simple-v1.10.apk),
-from the [Releases](../../releases) page ([v1.10](https://github.com/11sm11/BigMoeVoiceSimple/releases/tag/v1.10)) and open it on your phone. Android may ask
+Download the latest APK, [`Vocal-MOE-Remote-v1.11.apk`](https://github.com/11sm11/Vocal-MOE-Remote/releases/download/v1.11/Vocal-MOE-Remote-v1.11.apk),
+from the [Releases](../../releases) page ([v1.11](https://github.com/11sm11/Vocal-MOE-Remote/releases/tag/v1.11)) and open it on your phone. Android may ask
 you to allow installs from the app you downloaded it with.
 
 ## Build from source
@@ -84,7 +85,7 @@ The GitHub Actions workflow `.github/workflows/build-apk.yml` builds the debug A
 ## Project details
 
 - Kotlin and Jetpack Compose (Material 3).
-- Talks to BigMo's server API (`bmoe-server`): sign-in checks the key with `GET /api/info`,
+- Talks to Vocal MOE's server API (`bmoe-server`): sign-in checks the key with `GET /api/info`,
   conversations live on the server (`/api/conversations`), and replies stream over
   `GET /api/events`. The key is sent as `Authorization: Bearer <key>`.
 - Package: `com.atlas.bigmoe`.

@@ -72,7 +72,7 @@ fun ProfileDialog(chat: ChatUi, serverUp: Boolean, onDismiss: () -> Unit) {
                     }
                 }
                 if (chat.people.isEmpty()) {
-                    Hint(if (serverUp) "No one yet. Type a name to start." else "The BigMo server is not reachable; you can still type a name.")
+                    Hint(if (serverUp) "No one yet. Type a name to start." else "The Vocal MOE server is not reachable; you can still type a name.")
                 }
                 OutlinedTextField(
                     value = name, onValueChange = { name = it.take(Profile.PROFILE_MAX_CHARS) }, singleLine = true,

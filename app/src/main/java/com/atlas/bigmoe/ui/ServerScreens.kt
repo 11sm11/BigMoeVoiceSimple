@@ -36,8 +36,8 @@ fun ConnectScreen(modifier: Modifier = Modifier) {
     ) {
         Spacer(Modifier.height(24.dp))
         BrandMark(colour = tokens.text)
-        Text("Sign in to your BigMo server", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-        Hint("On the computer running BigMo, turn on Serve on the network. It shows the address to use here and the key.")
+        Text("Sign in to your Vocal MOE server", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+        Hint("On the computer running Vocal MOE, turn on Serve on the network. It shows the address to use here and the key.")
         OutlinedTextField(
             value = url, onValueChange = { url = it }, singleLine = true,
             label = { Text("Server address") }, placeholder = { Text("http://<computer-address>:8765") },
@@ -46,7 +46,7 @@ fun ConnectScreen(modifier: Modifier = Modifier) {
         )
         OutlinedTextField(
             value = key, onValueChange = { key = it }, singleLine = true,
-            label = { Text("Key") }, placeholder = { Text("The key BigMo shows") },
+            label = { Text("Key") }, placeholder = { Text("The key Vocal MOE shows") },
             visualTransformation = PasswordVisualTransformation(),
             keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
             enabled = !server.connecting, modifier = Modifier.fillMaxWidth(),
@@ -61,7 +61,7 @@ fun ConnectScreen(modifier: Modifier = Modifier) {
             enabled = !server.connecting && url.isNotBlank(),
             shape = Corner, colors = primaryButtonColors(), modifier = Modifier.fillMaxWidth(),
         ) { Text(if (server.connecting) "Signing in…" else "Sign in") }
-        Hint("The connection is plain HTTP on your home network, as BigMo serves it: use it on a network you trust.")
+        Hint("The connection is plain HTTP on your home network, as Vocal MOE serves it: use it on a network you trust.")
     }
 }
 
@@ -82,7 +82,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
             BmoeCard(padding = 12.dp) {
-                Text("BigMo server", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
+                Text("Vocal MOE server", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
                 Text(server.baseUrl, fontSize = 14.sp)
                 Text(
                     when {

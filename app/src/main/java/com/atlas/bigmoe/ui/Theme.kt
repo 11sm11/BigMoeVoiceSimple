@@ -212,5 +212,5 @@ fun shellActionColors(): ButtonColors = ButtonDefaults.textButtonColors(contentC
 /** The app's name in the display face (Onest 800), in [colour] (the shell's words by default): DarkProof's BrandMark, without the fork's mark. */
 @Composable
 fun BrandMark(colour: Color = tokens.onShell) {
-    Text("BigMoe Voice Simple", fontFamily = DisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, letterSpacing = (-0.02).em, color = colour)
+    Text("Vocal MOE Remote", fontFamily = DisplayFont, fontWeight = FontWeight.ExtraBold, fontSize = 20.sp, letterSpacing = (-0.02).em, color = colour)
 }

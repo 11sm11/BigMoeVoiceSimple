@@ -214,7 +214,7 @@ class AlwaysListeningService : Service() {
                 running = true,
                 phase = AlwaysListeningTurns.Phase.PAUSED,
                 status = "Always Listening: OFF",
-                error = "Open BigMoe Voice to enable Always Listening.",
+                error = "Open Vocal MOE Remote to enable Always Listening.",
             )
             promoteForeground(requireMic = false)
             return
@@ -248,7 +248,7 @@ class AlwaysListeningService : Service() {
             return
         }
         if (!foregroundHasMic && !promoteForeground(requireMic = true)) {
-            AlwaysListening.updateRuntime(error = "Open BigMoe Voice to use the microphone.")
+            AlwaysListening.updateRuntime(error = "Open Vocal MOE Remote to use the microphone.")
             return
         }
         act(turns.wakeTriggered(fromEarbud = fromEarbud))
@@ -795,10 +795,10 @@ class AlwaysListeningService : Service() {
     private fun createNotificationChannel() {
         val channel = NotificationChannel(
             CHANNEL_ID,
-            "BigMoe Voice",
+            "Vocal MOE Remote",
             NotificationManager.IMPORTANCE_LOW,
         ).apply {
-            description = "Ongoing BigMoe Voice controls for Always Listening and Exit."
+            description = "Ongoing Vocal MOE Remote controls for Always Listening and Exit."
             setShowBadge(false)
         }
         notificationManager.createNotificationChannel(channel)
@@ -835,7 +835,7 @@ class AlwaysListeningService : Service() {
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
             .setSmallIcon(R.drawable.ic_mic)
-            .setContentTitle("BigMoe Voice")
+            .setContentTitle("Vocal MOE Remote")
             .setContentText(AlwaysListening.statusText.value)
             .setOngoing(true)
             .setOnlyAlertOnce(true)

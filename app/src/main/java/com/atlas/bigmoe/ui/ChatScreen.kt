@@ -236,7 +236,7 @@ fun ChatScreen(modifier: Modifier = Modifier) {
         AlertDialog(
             onDismissRequest = { confirmDelete = null },
             title = { Text("Delete this conversation?") },
-            text = { Text("\"" + c.title.ifEmpty { "New chat" } + "\" and everything in it is removed from the BigMo server.") },
+            text = { Text("\"" + c.title.ifEmpty { "New chat" } + "\" and everything in it is removed from the Vocal MOE server.") },
             confirmButton = { TextButton(onClick = { Chat.delete(c.id); confirmDelete = null }) { Text(Words.t("action.delete"), color = tokens.err) } },
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text(Words.t("action.cancel")) } },
         )
@@ -340,7 +340,7 @@ private fun EmptyChat(unsupported: Boolean) {
             if (unsupported) {
                 Text("This server keeps no conversations.", style = MaterialTheme.typography.titleMedium)
                 Text(
-                    "The BigMo server does not offer conversations (/api/conversations). Update BigMo on the computer.",
+                    "The Vocal MOE server does not offer conversations (/api/conversations). Update Vocal MOE on the computer.",
                     style = MaterialTheme.typography.bodyMedium, color = tokens.muted, textAlign = TextAlign.Center,
                 )
                 return@Column

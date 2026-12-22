@@ -20,7 +20,7 @@
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
         android:roundIcon="@mipmap/ic_launcher_round"
-        android:label="BigMoe Voice Simple"
+        android:label="Vocal MOE Remote"
         android:theme="@android:style/Theme.Material.NoActionBar"
         android:usesCleartextTraffic="true">
         <activity
@@ -38,7 +38,7 @@
             android:foregroundServiceType="specialUse|microphone">
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
-                android:value="Ongoing BigMoe Voice controls for hands-free Always Listening and Exit"/>
+                android:value="Ongoing Vocal MOE Remote controls for hands-free Always Listening and Exit"/>
         </service>
     </application>
 </manifest>
