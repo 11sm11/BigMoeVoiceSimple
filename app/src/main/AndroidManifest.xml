@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <uses-permission android:name="android.permission.WAKE_LOCK"/>
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS"/>
     <!-- Voice (from DarkProof v8): a Bluetooth headset's microphone for speech input (voice/Voice.kt). Android 12+ asks for
          BLUETOOTH_CONNECT when the microphone is first used; older phones need BLUETOOTH. Denied: the phone's mic is used. -->
     <uses-permission android:name="android.permission.BLUETOOTH_CONNECT"/>

@@ -3,6 +3,7 @@ package com.atlas.bigmoe.voice
 import android.content.Context
 import android.media.AudioManager
 import android.media.ToneGenerator
+import android.os.SystemClock
 import com.atlas.bigmoe.chat.Chat
 import com.atlas.bigmoe.chat.ChatItem
 import kotlinx.coroutines.CoroutineScope
@@ -88,8 +89,14 @@ object Call {
             is CallTurns.Step.Send -> {
                 sentAt = Voice.turnEnd.value.seq
                 errorAtSend = Chat.state.value.error
+                val btReleasedAgo = SystemClock.elapsedRealtime() - BluetoothAudioRouter.lastReleaseMs
                 step?.cancel()
-                step = scope.launch { beep(ToneGenerator.TONE_PROP_ACK, GOT_IT_MS) }
+                step = scope.launch {
+                    if (BluetoothAudioRouter.lastReleaseMs > 0L && btReleasedAgo in 0L until BT_RELEASE_SETTLE_MS) {
+                        delay(BT_RELEASE_SETTLE_MS - btReleasedAgo)
+                    }
+                    beep(ToneGenerator.TONE_PROP_ACK, GOT_IT_MS)
+                }
                 send?.invoke(next.text)
             }
             is CallTurns.Step.End -> finish(next.reason)
@@ -168,5 +175,6 @@ object Call {
     private const val GOT_IT_MS = 200
     private const val END_MS = 300
     private const val TONE_TAIL_MS = 120L
+    private const val BT_RELEASE_SETTLE_MS = 250L
     private const val RETRY_DELAY_MS = 600L
 }

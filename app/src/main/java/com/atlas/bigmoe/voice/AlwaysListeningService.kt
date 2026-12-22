@@ -6,8 +6,6 @@ import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
-import android.bluetooth.BluetoothManager
-import android.bluetooth.BluetoothProfile
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -66,13 +64,12 @@ class AlwaysListeningService : Service() {
     private var mediaSession: MediaSession? = null
     private var wakeLock: PowerManager.WakeLock? = null
     private var stepJob: Job? = null
+    private var kwsStartJob: Job? = null
     private var followUpTimeoutJob: Job? = null
     private var watchJob: Job? = null
     private var callWatchJob: Job? = null
 
     private var foregroundHasMic = false
-    private var btHeld = false
-    private var btSavedMode = AudioManager.MODE_NORMAL
     private var voiceWasOnBeforeTurn: Boolean? = null
     private var sentAt = 0L
     private var errorAtSend: String? = null
@@ -80,11 +77,11 @@ class AlwaysListeningService : Service() {
 
     private val audioDeviceCallback = object : AudioDeviceCallback() {
         override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
-            if (addedDevices.any { isBluetoothHeadset(it) }) onBluetoothTopologyChanged()
+            if (addedDevices.any { BluetoothAudioRouter.isBluetoothHeadset(it) }) onBluetoothTopologyChanged()
         }
 
         override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
-            if (removedDevices.any { isBluetoothHeadset(it) }) onBluetoothTopologyChanged()
+            if (removedDevices.any { BluetoothAudioRouter.isBluetoothHeadset(it) }) onBluetoothTopologyChanged()
         }
     }
 
@@ -262,6 +259,8 @@ class AlwaysListeningService : Service() {
                 startKwsStandby()
             }
             AlwaysListeningTurns.Step.StopKwsAndReleaseBt -> {
+                kwsStartJob?.cancel()
+                kwsStartJob = null
                 kws.stopListening()
                 Voice.stopListening()
                 releaseTurnResources(restoreVoice = true)
@@ -291,6 +290,8 @@ class AlwaysListeningService : Service() {
                 startKwsStandby()
             }
             AlwaysListeningTurns.Step.Pause -> {
+                kwsStartJob?.cancel()
+                kwsStartJob = null
                 kws.stopListening()
                 releaseTurnResources(restoreVoice = true)
                 releaseBluetoothMic()
@@ -305,6 +306,8 @@ class AlwaysListeningService : Service() {
     }
 
     private fun startKwsStandby() {
+        kwsStartJob?.cancel()
+        kwsStartJob = null
         if (Call.active.value) {
             kws.stopListening()
             releaseBluetoothMic()
@@ -312,7 +315,6 @@ class AlwaysListeningService : Service() {
             updateNotification()
             return
         }
-        val useBt = routeBluetoothMicIfAvailable()
         val primary = WakeWordTokenizer.primaryPhrase(AlwaysListening.wakeWords.value)
         AlwaysListening.updateRuntime(
             running = true,
@@ -322,31 +324,42 @@ class AlwaysListeningService : Service() {
         )
         updateNotification()
 
-        kws.start(
-            wakeWordsRaw = AlwaysListening.wakeWords.value,
-            threshold = AlwaysListening.threshold.value,
-            useCommunicationSource = useBt,
-            onDetected = { keyword ->
-                Log.i(TAG, "Wake word detected: $keyword")
-                onWakeTriggered(fromEarbud = false)
-            },
-            onError = { msg ->
-                Log.w(TAG, "KWS error: $msg")
-                AlwaysListening.updateRuntime(
-                    running = true,
-                    phase = AlwaysListeningTurns.Phase.PAUSED,
-                    status = "Always Listening: OFF",
-                    error = msg,
-                )
-                turns.pause()
-                AlwaysListening.setEnabledFromService(this, false)
-                releaseBluetoothMic()
-                promoteForeground(requireMic = false)
-            },
-        )
+        kwsStartJob = scope.launch {
+            val useBt = routeBluetoothMicIfAvailable()
+            if (turns.phase != AlwaysListeningTurns.Phase.STANDBY || Call.active.value) {
+                if (useBt) releaseBluetoothMic()
+                return@launch
+            }
+            val preferredInput = if (useBt) BluetoothAudioRouter.findPreferredInputDevice(this@AlwaysListeningService) else null
+            kws.start(
+                wakeWordsRaw = AlwaysListening.wakeWords.value,
+                threshold = AlwaysListening.threshold.value,
+                useCommunicationSource = useBt,
+                preferredInputDevice = preferredInput,
+                onDetected = { keyword ->
+                    Log.i(TAG, "Wake word detected: $keyword")
+                    onWakeTriggered(fromEarbud = false)
+                },
+                onError = { msg ->
+                    Log.w(TAG, "KWS error: $msg")
+                    AlwaysListening.updateRuntime(
+                        running = true,
+                        phase = AlwaysListeningTurns.Phase.PAUSED,
+                        status = "Always Listening: OFF",
+                        error = msg,
+                    )
+                    turns.pause()
+                    AlwaysListening.setEnabledFromService(this@AlwaysListeningService, false)
+                    releaseBluetoothMic()
+                    promoteForeground(requireMic = false)
+                },
+            )
+        }
     }
 
     private fun beginVoiceTurn(isFollowUp: Boolean, playChime: Boolean) {
+        kwsStartJob?.cancel()
+        kwsStartJob = null
         kws.stopListening()
         followUpTimeoutJob?.cancel()
         followUpTimeoutJob = null
@@ -375,8 +388,7 @@ class AlwaysListeningService : Service() {
                 // Bluetooth headset: nothing plays while the headset mic link (call mode) is held, so the
                 // spoken cue and the ding play over normal media audio with the link released.
                 if (!isFollowUp) {
-                    val wasHeld = btHeld
-                    releaseBluetoothMic()
+                    val wasHeld = releaseBluetoothMic()
                     if (wasHeld) delay(BT_WAKE_RELEASE_SETTLE_MS)
                     if (!stillInTurn()) return@launch
                     val cue = AlwaysListening.wakeResponse.value.trim()
@@ -392,8 +404,12 @@ class AlwaysListeningService : Service() {
                 delay(RETRY_DELAY_MS)
             }
 
-            // The ding is the cue to start talking: take the headset mic and listen right away.
-            routeBluetoothMicIfAvailable()
+            // The ding is the cue to start talking: take the headset mic and wait for the link before listening.
+            val btRouted = routeBluetoothMicIfAvailable()
+            if (!stillInTurn()) {
+                if (btRouted) releaseBluetoothMic()
+                return@launch
+            }
 
             if (isFollowUp) {
                 followUpTimeoutJob?.cancel()
@@ -433,6 +449,7 @@ class AlwaysListeningService : Service() {
                     act(turns.nothing())
                 },
                 allowBackgroundFallback = true,
+                btOwner = BluetoothRoutePolicy.Owner.ALWAYS_LISTENING,
             )
         }
     }
@@ -440,8 +457,7 @@ class AlwaysListeningService : Service() {
     private fun sendToChat(text: String) {
         // Bluetooth headset: let go of the headset mic link (call mode) so the ack tone and the spoken
         // reply play over the headset's normal media audio; standby or the follow-up takes it again.
-        val btWasHeld = btHeld
-        releaseBluetoothMic()
+        val btWasHeld = releaseBluetoothMic()
         AlwaysListening.updateRuntime(running = true, phase = AlwaysListeningTurns.Phase.WAITING, status = "Thinking / Speaking…")
         updateNotification()
 
@@ -505,17 +521,36 @@ class AlwaysListeningService : Service() {
         callWatchJob = scope.launch {
             Call.active.collect { inCall ->
                 if (inCall) {
-                    // Bluetooth headset: let go of the headset mic link so Call mode can use the headset.
-                    releaseBluetoothMic()
-                }
-                if (inCall && turns.phase == AlwaysListeningTurns.Phase.STANDBY) {
-                    kws.stopListening()
-                    AlwaysListening.updateRuntime(status = "Paused during call")
-                    updateNotification()
-                } else if (!inCall && turns.armed && turns.phase == AlwaysListeningTurns.Phase.STANDBY) {
+                    yieldToCall()
+                } else if (turns.armed && turns.phase == AlwaysListeningTurns.Phase.STANDBY) {
                     startKwsStandby()
                 }
             }
+        }
+    }
+
+    private fun yieldToCall() {
+        kwsStartJob?.cancel()
+        kwsStartJob = null
+        kws.stopListening()
+        stepJob?.cancel()
+        stepJob = null
+        followUpTimeoutJob?.cancel()
+        followUpTimeoutJob = null
+        watchJob?.cancel()
+        watchJob = null
+        voiceWasOnBeforeTurn = null
+        releaseTurnWakeLock()
+        releaseBluetoothMic()
+        if (turns.phase == AlwaysListeningTurns.Phase.LISTENING ||
+            turns.phase == AlwaysListeningTurns.Phase.FOLLOW_UP ||
+            turns.phase == AlwaysListeningTurns.Phase.WAITING
+        ) {
+            turns.problem()
+        }
+        if (turns.phase == AlwaysListeningTurns.Phase.STANDBY) {
+            AlwaysListening.updateRuntime(status = "Paused during call")
+            updateNotification()
         }
     }
 
@@ -538,86 +573,11 @@ class AlwaysListeningService : Service() {
 
     // ---- Bluetooth headset mic routing ----
 
-    private fun btPermitted(): Boolean =
-        Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-            checkSelfPermission(Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+    private suspend fun routeBluetoothMicIfAvailable(): Boolean =
+        BluetoothAudioRouter.acquire(this, BluetoothRoutePolicy.Owner.ALWAYS_LISTENING)
 
-    private fun isBluetoothHeadset(device: AudioDeviceInfo): Boolean {
-        val type = device.type
-        if (type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO) return true
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && type == AudioDeviceInfo.TYPE_BLE_HEADSET) return true
-        return false
-    }
-
-    private fun findBluetoothCommDevice(): AudioDeviceInfo? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return null
-        return runCatching {
-            audioManager.availableCommunicationDevices.firstOrNull { isBluetoothHeadset(it) }
-        }.getOrNull()
-    }
-
-    @Suppress("DEPRECATION")
-    private fun routeBluetoothMicIfAvailable(): Boolean {
-        if (!Voice.btMic.value || !btPermitted()) {
-            releaseBluetoothMic()
-            return false
-        }
-        return runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                val device = findBluetoothCommDevice()
-                if (device == null) {
-                    releaseBluetoothMic()
-                    return@runCatching false
-                }
-                if (!btHeld) btSavedMode = audioManager.mode
-                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                val ok = audioManager.setCommunicationDevice(device)
-                if (ok) {
-                    btHeld = true
-                    AlwaysListening.setHoldsBluetooth(true)
-                    true
-                } else {
-                    releaseBluetoothMic()
-                    false
-                }
-            } else {
-                val adapter = (getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager)?.adapter
-                val connected = audioManager.isBluetoothScoAvailableOffCall && adapter != null &&
-                    adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED
-                if (!connected) {
-                    releaseBluetoothMic()
-                    return@runCatching false
-                }
-                if (!btHeld) btSavedMode = audioManager.mode
-                audioManager.mode = AudioManager.MODE_IN_COMMUNICATION
-                audioManager.startBluetoothSco()
-                audioManager.isBluetoothScoOn = true
-                btHeld = true
-                AlwaysListening.setHoldsBluetooth(true)
-                true
-            }
-        }.getOrElse {
-            releaseBluetoothMic()
-            false
-        }
-    }
-
-    @Suppress("DEPRECATION")
-    private fun releaseBluetoothMic() {
-        val wasHeld = btHeld
-        btHeld = false
-        AlwaysListening.setHoldsBluetooth(false)
-        if (!wasHeld) return
-        runCatching {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                audioManager.clearCommunicationDevice()
-            } else {
-                audioManager.isBluetoothScoOn = false
-                audioManager.stopBluetoothSco()
-            }
-        }
-        runCatching { audioManager.mode = btSavedMode }
-    }
+    private fun releaseBluetoothMic(): Boolean =
+        BluetoothAudioRouter.release(BluetoothRoutePolicy.Owner.ALWAYS_LISTENING)
 
     private fun onBluetoothTopologyChanged() {
         if (turns.phase != AlwaysListeningTurns.Phase.STANDBY) return
@@ -780,7 +740,11 @@ class AlwaysListeningService : Service() {
     }
 
     private suspend fun playAckTone() {
-        val stream = if (btHeld) AudioManager.STREAM_VOICE_CALL else AudioManager.STREAM_MUSIC
+        val stream = if (BluetoothAudioRouter.isHeldBy(BluetoothRoutePolicy.Owner.ALWAYS_LISTENING)) {
+            AudioManager.STREAM_VOICE_CALL
+        } else {
+            AudioManager.STREAM_MUSIC
+        }
         val tg = runCatching { ToneGenerator(stream, TONE_VOLUME) }.getOrNull() ?: return
         try {
             runCatching { tg.startTone(ToneGenerator.TONE_PROP_ACK, 150) }
@@ -889,6 +853,8 @@ class AlwaysListeningService : Service() {
     private fun cleanupAll() {
         callWatchJob?.cancel()
         callWatchJob = null
+        kwsStartJob?.cancel()
+        kwsStartJob = null
         releaseTurnResources(restoreVoice = true)
         runCatching { audioManager.unregisterAudioDeviceCallback(audioDeviceCallback) }
         kws.release()

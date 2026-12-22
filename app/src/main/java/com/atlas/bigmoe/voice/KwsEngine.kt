@@ -2,6 +2,7 @@ package com.atlas.bigmoe.voice
 
 import android.annotation.SuppressLint
 import android.content.Context
+import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
@@ -46,6 +47,7 @@ class KwsEngine(private val appContext: Context) {
         wakeWordsRaw: String,
         threshold: Float,
         useCommunicationSource: Boolean,
+        preferredInputDevice: AudioDeviceInfo? = null,
         onDetected: (String) -> Unit,
         onError: (String) -> Unit,
     ) {
@@ -58,6 +60,7 @@ class KwsEngine(private val appContext: Context) {
                 wakeWordsRaw = wakeWordsRaw,
                 threshold = threshold,
                 useCommunicationSource = useCommunicationSource,
+                preferredInputDevice = preferredInputDevice,
                 onDetected = onDetected,
                 onError = onError,
             )
@@ -114,6 +117,7 @@ class KwsEngine(private val appContext: Context) {
         wakeWordsRaw: String,
         threshold: Float,
         useCommunicationSource: Boolean,
+        preferredInputDevice: AudioDeviceInfo?,
         onDetected: (String) -> Unit,
         onError: (String) -> Unit,
     ) {
@@ -148,7 +152,7 @@ class KwsEngine(private val appContext: Context) {
         }
         if (!isCurrent(gen)) return
 
-        runAudioLoop(gen, useCommunicationSource, onDetected, onError)
+        runAudioLoop(gen, useCommunicationSource, preferredInputDevice, onDetected, onError)
     }
 
     private fun ensureModelFiles(): File {
@@ -216,6 +220,7 @@ class KwsEngine(private val appContext: Context) {
     private fun runAudioLoop(
         gen: Long,
         useCommunicationSource: Boolean,
+        preferredInputDevice: AudioDeviceInfo?,
         onDetected: (String) -> Unit,
         onError: (String) -> Unit,
     ) {
@@ -252,6 +257,13 @@ class KwsEngine(private val appContext: Context) {
             runCatching { recorder.release() }
             postErrorIfCurrent(gen, onError, "Could not initialize microphone for wake word.")
             return
+        }
+
+        if (preferredInputDevice != null) {
+            val routed = runCatching { recorder.setPreferredDevice(preferredInputDevice) }.getOrDefault(false)
+            if (!routed) {
+                Log.w(TAG, "setPreferredDevice(${preferredInputDevice.productName}) returned false; using default input")
+            }
         }
 
         synchronized(lock) {
