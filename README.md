@@ -66,8 +66,8 @@ AES-GCM key held by Android Keystore.
 
 ## Download
 
-Download the latest APK, [`Vocal-MOE-Remote-v1.13.apk`](https://github.com/11sm11/Vocal-MOE-Remote/releases/download/v1.13/Vocal-MOE-Remote-v1.13.apk),
-from the [Releases](../../releases) page ([v1.13](https://github.com/11sm11/Vocal-MOE-Remote/releases/tag/v1.13)) and open it on your phone. Android may ask
+Download the latest APK, [`Vocal-MOE-Remote-v1.14.apk`](https://github.com/11sm11/Vocal-MOE-Remote/releases/download/v1.14/Vocal-MOE-Remote-v1.14.apk),
+from the [Releases](../../releases) page ([v1.14](https://github.com/11sm11/Vocal-MOE-Remote/releases/tag/v1.14)) and open it on your phone. Android may ask
 you to allow installs from the app you downloaded it with.
 
 ## Build from source

@@ -2,6 +2,8 @@ package com.atlas.bigmoe.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
+import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -55,7 +57,9 @@ import com.atlas.bigmoe.engine.Server
 import com.atlas.bigmoe.text.Words
 import com.atlas.bigmoe.voice.Call
 import com.atlas.bigmoe.voice.Voice
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -75,6 +79,43 @@ fun ChatScreen(modifier: Modifier = Modifier) {
     val scope = rememberCoroutineScope()
     var confirmDelete by remember { mutableStateOf<ConversationSummary?>(null) }
     var renaming by remember { mutableStateOf<ConversationSummary?>(null) }
+    val ctx = LocalContext.current
+    // Download PDF: fetch that conversation's full messages from the server (it may not be the open
+    // one), draw the PDF, and save it to Downloads. On Android 8-9 the storage permission is asked
+    // for first when it is missing.
+    var pendingDownload by remember { mutableStateOf<ConversationSummary?>(null) }
+    fun saveDownload(c: ConversationSummary) {
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                runCatching {
+                    val full = com.atlas.bigmoe.chat.ConversationFull.of(Server.api().conversation(c.id))
+                    val title = full.summary.title.ifEmpty { c.title }
+                    val bytes = java.io.ByteArrayOutputStream().use { out ->
+                        ConversationPdf.write(out, title, com.atlas.bigmoe.chat.ConversationExport.turns(title, full.items),
+                            SimpleDateFormat("d MMM yyyy, HH:mm", Locale.getDefault()).format(Date()))
+                        out.toByteArray()
+                    }
+                    ConversationPdf.saveToDownloads(ctx, com.atlas.bigmoe.chat.ConversationExport.fileName(title, java.time.LocalDate.now()), bytes)
+                }
+            }
+            result.onSuccess { Toast.makeText(ctx, "Saved to Downloads: " + it, Toast.LENGTH_LONG).show() }
+                .onFailure { Toast.makeText(ctx, "Couldn't download the conversation: " + (it.message ?: "unknown error"), Toast.LENGTH_LONG).show() }
+        }
+    }
+    val askStorage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        val c = pendingDownload
+        pendingDownload = null
+        if (c != null) {
+            if (granted) saveDownload(c) else Toast.makeText(ctx, "Storage permission is needed to save to Downloads.", Toast.LENGTH_LONG).show()
+        }
+    }
+    fun downloadPdf(c: ConversationSummary) {
+        if (Build.VERSION.SDK_INT < 29 &&
+            ContextCompat.checkSelfPermission(ctx, Manifest.permission.WRITE_EXTERNAL_STORAGE) != PackageManager.PERMISSION_GRANTED) {
+            pendingDownload = c
+            askStorage.launch(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        } else saveDownload(c)
+    }
     var showSystem by remember { mutableStateOf(false) }
     var showProfile by remember { mutableStateOf(false) }
     // Who's chatting: the drawer lists that person's chats, or everyone's.
@@ -201,6 +242,7 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                                     IconButton(onClick = { menu = true }) { Icon(Icons.Filled.MoreVert, contentDescription = "More", tint = tokens.onShellMuted) }
                                     DropdownMenu(expanded = menu, onDismissRequest = { menu = false }) {
                                         DropdownMenuItem(text = { Text(Words.t("conversation.rename")) }, leadingIcon = { Icon(Icons.Filled.Edit, null) }, onClick = { menu = false; renaming = c })
+                                        DropdownMenuItem(text = { Text("Download PDF") }, onClick = { menu = false; downloadPdf(c) })
                                         DropdownMenuItem(text = { Text(Words.t("action.delete")) }, leadingIcon = { Icon(Icons.Filled.Delete, null) }, onClick = { menu = false; confirmDelete = c })
                                     }
                                 }
