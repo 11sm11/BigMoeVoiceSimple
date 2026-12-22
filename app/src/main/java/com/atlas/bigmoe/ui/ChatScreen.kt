@@ -13,6 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.filled.Add
@@ -48,6 +49,7 @@ import com.atlas.bigmoe.chat.Chat
 import com.atlas.bigmoe.chat.ConversationSummary
 import com.atlas.bigmoe.chat.ItemReducer
 import com.atlas.bigmoe.chat.Prefill
+import com.atlas.bigmoe.chat.Profile
 import com.atlas.bigmoe.engine.ApiException
 import com.atlas.bigmoe.engine.Server
 import com.atlas.bigmoe.text.Words
@@ -74,6 +76,9 @@ fun ChatScreen(modifier: Modifier = Modifier) {
     var confirmDelete by remember { mutableStateOf<ConversationSummary?>(null) }
     var renaming by remember { mutableStateOf<ConversationSummary?>(null) }
     var showSystem by remember { mutableStateOf(false) }
+    var showProfile by remember { mutableStateOf(false) }
+    // Who's chatting: the drawer lists that person's chats, or everyone's.
+    var showAllPeople by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(server.serverUp) { if (server.serverUp) Chat.refreshConversations() }
 
     ModalNavigationDrawer(
@@ -96,6 +101,24 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                     }
                 }
                 HorizontalDivider(Modifier.padding(vertical = 8.dp), color = tokens.shellHi)
+                ProfileChip(
+                    chat.profile, onClick = { showProfile = true }, onShell = true,
+                    modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                if (chat.profile.isNotEmpty() || chat.people.isNotEmpty()) {
+                    Row(
+                        Modifier.fillMaxWidth().padding(horizontal = 16.dp).horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        if (chat.profile.isNotEmpty()) {
+                            FilterChip(selected = !showAllPeople, onClick = { showAllPeople = false }, label = { Text("Mine") })
+                        }
+                        FilterChip(
+                            selected = showAllPeople || chat.profile.isEmpty(), onClick = { showAllPeople = true },
+                            label = { Text("All") },
+                        )
+                    }
+                }
                 Text(
                     Words.t("conversation.list"), style = MaterialTheme.typography.titleSmall, color = tokens.onShellMuted,
                     modifier = Modifier.padding(horizontal = 28.dp, vertical = 4.dp),
@@ -103,9 +126,12 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                 val stamp = remember { SimpleDateFormat("d MMM HH:mm", Locale.getDefault()) }
                 // A filter on the titles, as the web sidebar's search: only what is listed, nothing fetched.
                 var query by rememberSaveable { mutableStateOf("") }
-                val listed = remember(chat.conversations, query) {
+                val mineOnly = chat.profile.isNotEmpty() && !showAllPeople
+                val listed = remember(chat.conversations, query, mineOnly, chat.profile) {
                     val q = query.trim()
-                    if (q.isEmpty()) chat.conversations else chat.conversations.filter { it.title.contains(q, ignoreCase = true) }
+                    chat.conversations
+                        .filter { !mineOnly || Profile.belongsTo(it.title, chat.profile) }
+                        .filter { q.isEmpty() || it.title.contains(q, ignoreCase = true) }
                 }
                 if (chat.conversations.isNotEmpty()) {
                     OutlinedTextField(
@@ -125,9 +151,16 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                         modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
                     )
                 }
-                if (chat.conversations.isNotEmpty() && listed.isEmpty()) {
+                if (chat.conversations.isNotEmpty() && listed.isEmpty() && !(mineOnly && query.isBlank())) {
                     Text(
                         Words.t("conversation.noMatch"), style = MaterialTheme.typography.bodySmall, color = tokens.onShellMuted,
+                        modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp),
+                    )
+                }
+                if (chat.conversations.isNotEmpty() && listed.isEmpty() && mineOnly && query.isBlank()) {
+                    Text(
+                        "No chats for " + chat.profile + " yet.",
+                        style = MaterialTheme.typography.bodySmall, color = tokens.onShellMuted,
                         modifier = Modifier.padding(horizontal = 28.dp, vertical = 8.dp),
                     )
                 }
@@ -186,6 +219,7 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                     IconButton(onClick = { scope.launch { drawer.open() } }) { Icon(Icons.Filled.Menu, contentDescription = Words.t("conversation.list")) }
                 },
                 actions = {
+                    ProfileChip(chat.profile, onClick = { showProfile = true }, onShell = true, modifier = Modifier.widthIn(max = 170.dp))
                     IconButton(onClick = { showSystem = true }) { Icon(Icons.Filled.Info, contentDescription = Words.t("system.show")) }
                     if (chat.open != null) {
                         IconButton(onClick = { Chat.newConversation() }) { Icon(Icons.Filled.Add, contentDescription = Words.t("conversation.new")) }
@@ -207,6 +241,7 @@ fun ChatScreen(modifier: Modifier = Modifier) {
             dismissButton = { TextButton(onClick = { confirmDelete = null }) { Text(Words.t("action.cancel")) } },
         )
     }
+    if (showProfile) ProfileDialog(chat, server.serverUp) { showProfile = false }
     if (showSystem) SystemPromptDialog(chat.open?.id, chat.system) { showSystem = false }
     renaming?.let { c ->
         var title by remember(c.id) { mutableStateOf(c.title) }

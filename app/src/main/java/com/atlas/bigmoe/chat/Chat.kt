@@ -32,6 +32,10 @@ data class ChatUi(
     val draftSystem: String = "",
     /** How far the open conversation's round is through reading its prompt, until its answer starts. */
     val prefill: Prefill? = null,
+    /** Who's chatting on this phone (Vocal MOE's profile name); "" when no one is named. */
+    val profile: String = "",
+    /** The people known: from the tagged conversation titles on the server, and those named here. */
+    val people: List<String> = emptyList(),
 ) {
     /** The system prompt the person set: the open conversation's, else the new chat's. */
     val system get() = open?.system ?: draftSystem
@@ -56,6 +60,11 @@ object Chat {
 
     /** Saved system prompt presets and the active system prompt, kept on the phone. */
     @Volatile private var prompts: SystemPromptPresets? = null
+
+    /** Who's chatting, kept on the phone. */
+    @Volatile private var profiles: ProfileStore? = null
+    /** Resume the active person's last chat once, when the conversation list first arrives. */
+    @Volatile private var resumePending = false
     private val _presets = MutableStateFlow<List<SystemPromptPreset>>(emptyList())
     val presets: StateFlow<List<SystemPromptPreset>> = _presets.asStateFlow()
 
@@ -67,11 +76,60 @@ object Chat {
         _presets.value = store.list()
         // A new chat starts with the active system prompt.
         _state.update { it.copy(draftSystem = store.active()) }
+        val who = ProfileStore(java.io.File(ctx.applicationContext.filesDir, ProfileStore.FILE_NAME))
+        who.load()
+        profiles = who
+        resumePending = who.name().isNotEmpty()
+        _state.update { it.copy(profile = who.name(), people = Profile.known(it.conversations, who.name(), who.people())) }
     }
 
     /** Signed out: nothing of the last server's conversations stays on screen; the active system prompt stays. */
     fun reset() {
-        _state.value = ChatUi(draftSystem = prompts?.active() ?: "")
+        val who = profiles
+        _state.value = ChatUi(
+            draftSystem = prompts?.active() ?: "",
+            profile = who?.name() ?: "",
+            people = Profile.known(emptyList(), who?.name() ?: "", who?.people() ?: emptyList()),
+        )
+    }
+
+    private fun keepProfiles() {
+        val who = profiles
+        _state.update { it.copy(profile = who?.name() ?: "", people = Profile.known(it.conversations, who?.name() ?: "", who?.people() ?: emptyList())) }
+        runCatching { who?.save() }
+    }
+
+    /** Remembers the open conversation as [profileName]'s last one. */
+    private fun rememberOpen(profileName: String) {
+        _state.value.open?.id?.let { profiles?.setLast(profileName, it) }
+    }
+
+    /**
+     * Who's chatting is now [raw] ("" for no one): it is kept on the phone, and the chat switches to
+     * that person's last conversation (or their latest, or a new chat), so each person's chats stay
+     * their own across text, voice, Always Listening and Call mode, which all send to the open chat.
+     */
+    fun setProfile(raw: String) {
+        val who = profiles ?: return
+        val next = Profile.normalize(raw)
+        if (next == who.name()) {
+            who.setName(next)
+            keepProfiles()
+            return
+        }
+        resumePending = false
+        rememberOpen(who.name())
+        who.setName(next)
+        val open = _state.value.open
+        keepProfiles()
+        if (open != null && Profile.belongsTo(open.title, next)) {
+            rememberOpen(next)
+            runCatching { who.save() }
+            return
+        }
+        val target = if (next.isEmpty()) null else Profile.resumeFor(_state.value.conversations, next, who.lastFor(next))
+        if (target != null) open(target) else newConversation()
+        runCatching { who.save() }
     }
 
     private fun keepPrompts() {
@@ -110,6 +168,19 @@ object Chat {
 
     fun deletePreset(id: String) {
         if (prompts?.deletePreset(id) == true) keepPrompts()
+    }
+
+    /**
+     * The POST /api/conversations body for a new chat started by [prompt]: titled from the first
+     * thing said, or "Name · ..." when [profile] is who's chatting, with the system prompt [draftSystem]
+     * told who is chatting, as Vocal MOE creates its chats. No profile field or header: the server has none.
+     */
+    internal fun newConversationBody(prompt: String, draftSystem: String, profile: String): JSONObject {
+        val tagged = Profile.taggedTitle(profile, prompt)
+        val body = JSONObject().put("title", tagged.ifEmpty { titleFor(prompt) })
+        val system = Profile.applyToSystemPrompt(draftSystem, profile)
+        if (system.isNotEmpty()) body.put("system", system)
+        return body
     }
 
     /** A title from the first thing the user said: the first line, cut to fit a list row. */
@@ -159,6 +230,14 @@ object Chat {
         try {
             val list = ConversationSummary.list(Server.api().conversations())
             _state.update { it.copy(conversations = list, unsupported = false) }
+            keepProfiles()
+            if (resumePending) {
+                resumePending = false
+                val who = profiles
+                if (who != null && who.name().isNotEmpty() && _state.value.open == null) {
+                    Profile.resumeFor(list, who.name(), who.lastFor(who.name()))?.let { reopen(it) }
+                }
+            }
         } catch (e: ApiException) {
             if (e.status == 404) _state.update { it.copy(unsupported = true) }
         } catch (_: Throwable) {
@@ -166,6 +245,8 @@ object Chat {
     }
 
     fun newConversation() {
+        resumePending = false
+        profiles?.let { it.setLast(it.name(), null); runCatching { it.save() } }
         // A new chat starts with the active system prompt (the one last set or loaded from a preset).
         val active = prompts?.active() ?: ""
         _state.update { it.copy(open = null, items = emptyList(), error = null, errorCode = "", draftSystem = active, prefill = null) }
@@ -201,6 +282,7 @@ object Chat {
     }
 
     fun open(id: String) {
+        resumePending = false
         _state.update { it.copy(opening = true, error = null, errorCode = "", prefill = null) }
         scope.launch { reopen(id) }
     }
@@ -209,6 +291,18 @@ object Chat {
         try {
             val c = ConversationFull.of(Server.api().conversation(id))
             _state.update { it.copy(open = c.summary, items = c.items, opening = false) }
+            // A tagged chat opened from the list makes its person the one chatting, and is the chat
+            // they go on with; an untagged chat is remembered for no one named.
+            profiles?.let { who ->
+                val owner = Profile.extract(c.summary.title)
+                if (owner != null) {
+                    if (!owner.equals(who.name(), ignoreCase = true)) who.setName(owner)
+                    who.setLast(owner, id)
+                } else if (who.name().isEmpty()) {
+                    who.setLast("", id)
+                }
+                keepProfiles()
+            }
         } catch (t: Throwable) {
             _state.update { it.copy(opening = false, error = t.message ?: "The conversation could not be read.", errorCode = (t as? ApiException)?.code.orEmpty()) }
         }
@@ -221,6 +315,7 @@ object Chat {
                     val wasOpen = s.open?.id == id
                     s.copy(conversations = s.conversations.filter { it.id != id }, open = if (wasOpen) null else s.open, items = if (wasOpen) emptyList() else s.items)
                 }
+                profiles?.let { it.forget(id); runCatching { it.save() } }
             }.onFailure { fail(it) }
         }
     }
@@ -274,14 +369,18 @@ object Chat {
                 val api = Server.api()
                 var open = _state.value.open
                 if (open == null) {
-                    val body = JSONObject().put("title", titleFor(prompt))
-                    if (_state.value.draftSystem.isNotEmpty()) body.put("system", _state.value.draftSystem)
-                    val sentSystem = _state.value.draftSystem
+                    // Who's chatting, as Vocal MOE does it: the title tagged "Name · ..." and the system
+                    // prompt told who it is chatting with.
+                    val who = _state.value.profile
+                    val body = newConversationBody(prompt, _state.value.draftSystem, who)
+                    val system = body.optString("system", "")
+                    val sentSystem = system
                     open = ConversationSummary.of(api.createConversation(body))
                     // Keep the system prompt that was sent if the answer does not repeat it.
                     if (open.system.isEmpty() && sentSystem.isNotEmpty() && body.has("system")) open = open.copy(system = sentSystem)
                     val made = open
                     _state.update { it.copy(open = made, items = emptyList(), draftSystem = "", conversations = listOf(made) + it.conversations.filter { c -> c.id != made.id }) }
+                    profiles?.let { it.setLast(who, made.id); runCatching { it.save() } }
                 }
                 val r = api.sendMessage(open.id, prompt, images, think)
                 r.optJSONObject("item")?.let { o -> _state.update { it.copy(items = ItemReducer.upsert(it.items, ChatItem.of(o))) } }

@@ -73,6 +73,8 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     val server by Server.state.collectAsStateWithLifecycle()
     var voiceOpen by rememberSaveable { mutableStateOf(true) }
     var alwaysListeningOpen by rememberSaveable { mutableStateOf(true) }
+    val chat by com.atlas.bigmoe.chat.Chat.state.collectAsStateWithLifecycle()
+    var showProfile by remember { mutableStateOf(false) }
     Column(modifier.fillMaxSize()) {
         TopAppBar(title = { Text("Settings") }, colors = shellTopBarColors())
         Column(
@@ -95,8 +97,14 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
                     OutlinedButton(onClick = { Server.signOut(ctx) }, shape = Corner) { Text("Sign out") }
                 }
             }
+            BmoeCard(padding = 12.dp) {
+                Text("Who's chatting?", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
+                Hint("Each person's chats are kept apart, on this phone and in Vocal MOE.")
+                ProfileChip(chat.profile, onClick = { showProfile = true })
+            }
             VoiceSection(voiceOpen) { voiceOpen = !voiceOpen }
             AlwaysListeningSection(alwaysListeningOpen) { alwaysListeningOpen = !alwaysListeningOpen }
         }
     }
+    if (showProfile) ProfileDialog(chat, server.serverUp) { showProfile = false }
 }
