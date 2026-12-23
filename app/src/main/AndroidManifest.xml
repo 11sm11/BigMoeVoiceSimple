@@ -16,6 +16,7 @@
     <queries>
         <package android:name="org.woheller69.ttsengine"/>
         <package android:name="com.google.android.tts"/>
+        <intent><action android:name="android.intent.action.TTS_SERVICE"/></intent>
         <intent><action android:name="android.speech.RecognitionService"/></intent>
     </queries>
     <!-- usesCleartextTraffic: a BigMo server on a home network is plain HTTP with a key (docs/server-api.md, Security model). -->

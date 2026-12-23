@@ -46,8 +46,11 @@ import java.util.Locale
  */
 object Voice {
     const val SHERPA_ENGINE = "org.woheller69.ttsengine"
-    // DarkProof voice: Settings > Input/Output Audio. The reply's voice: SherpaTTS (default) or Google's engine.
+    // DarkProof voice: Settings > Input/Output Audio. The reply's voice: SherpaTTS (default), Google's engine,
+    // NeuVoice, the system default, or any installed TTS engine package.
     const val GOOGLE_TTS = "com.google.android.tts"
+    const val NEUVOICE_TTS = "com.neuvoice.tts"
+    const val SYSTEM_TTS = "system"
     // The words heard: the phone's own recognizer (default) or Whisper, on the phone, through the
     // Whisper app's RecognitionService (F-Droid org.woheller69.whisper, com.whispertflite.WhisperRecognitionService).
     const val STT_ANDROID = "android"
@@ -94,8 +97,10 @@ object Voice {
     private fun turnDone(problem: String? = null) = _turnEnd.update { TurnEnd(it.seq + 1, problem) }
 
     private val _ttsEngine = MutableStateFlow(SHERPA_ENGINE)
-    /** The TTS engine's package: [SHERPA_ENGINE] unless the person picked [GOOGLE_TTS]. */
+    /** The selected TTS engine's package, or [SYSTEM_TTS] for the phone's default engine. Defaults to [SHERPA_ENGINE]. */
     val ttsEngine: StateFlow<String> = _ttsEngine.asStateFlow()
+
+    data class TtsEngineOption(val packageName: String, val label: String)
 
     private val _sttEngine = MutableStateFlow(STT_ANDROID)
     /** [STT_ANDROID] unless the person picked [STT_WHISPER]. */
@@ -118,6 +123,8 @@ object Voice {
     private var tts: TextToSpeech? = null
     private var ttsReady = false
     private var ttsFailed = false
+    /** The engine actually bound (or last attempted); differs from [_ttsEngine] while fallen back to SherpaTTS. */
+    private var boundEngine: String = SHERPA_ENGINE
     /** Which TextToSpeech an init answer is for: one replaced meanwhile (another engine picked) is ignored. */
     private var ttsGen = 0
     /** What to read once the engine finishes starting. */
@@ -309,7 +316,7 @@ object Voice {
 
     private fun loadEngines(app: Context) {
         val p = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-        _ttsEngine.value = p.getString(KEY_TTS, SHERPA_ENGINE).takeIf { it == GOOGLE_TTS } ?: SHERPA_ENGINE
+        _ttsEngine.value = normalizeTtsEngine(p.getString(KEY_TTS, SHERPA_ENGINE))
         _sttEngine.value = p.getString(KEY_STT, STT_ANDROID).takeIf { it == STT_WHISPER } ?: STT_ANDROID
         _streamOutput.value = p.getBoolean(KEY_STREAM, true)
         _btMic.value = p.getBoolean(KEY_BT, true)
@@ -319,7 +326,7 @@ object Voice {
     fun setTtsEngine(ctx: Context, engine: String) {
         val app = ctx.applicationContext
         if (appCtx == null) appCtx = app
-        val pick = if (engine == GOOGLE_TTS) GOOGLE_TTS else SHERPA_ENGINE
+        val pick = normalizeTtsEngine(engine)
         app.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(KEY_TTS, pick).apply()
         if (pick == _ttsEngine.value) return
         _ttsEngine.value = pick
@@ -337,7 +344,35 @@ object Voice {
     }
 
     /** The name a person knows an engine by. */
-    fun ttsName(engine: String): String = if (engine == GOOGLE_TTS) "Google Speech" else "SherpaTTS"
+    fun ttsName(engine: String): String = ttsDisplayName(engine)
+
+    /** Available TTS engine choices: system default first, then installed services (plus SherpaTTS, Google Speech, and any saved custom pick). */
+    fun availableTtsEngines(ctx: Context): List<TtsEngineOption> {
+        val pm = ctx.packageManager
+        val intent = Intent("android.intent.action.TTS_SERVICE")
+        val found = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentServices(intent, PackageManager.ResolveInfoFlags.of(0))
+        } else {
+            @Suppress("DEPRECATION")
+            pm.queryIntentServices(intent, 0)
+        }
+        val byPkg = LinkedHashMap<String, String>()
+        for (ri in found) {
+            val pkg = ri.serviceInfo?.packageName?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            if (pkg == SYSTEM_TTS || byPkg.containsKey(pkg)) continue
+            val rawLabel = runCatching { ri.loadLabel(pm)?.toString()?.trim() }.getOrNull()
+            val label = if (!rawLabel.isNullOrEmpty() && rawLabel != pkg) rawLabel else ttsName(pkg)
+            byPkg[pkg] = label
+        }
+        byPkg.putIfAbsent(SHERPA_ENGINE, ttsName(SHERPA_ENGINE))
+        byPkg.putIfAbsent(GOOGLE_TTS, ttsName(GOOGLE_TTS))
+        val saved = _ttsEngine.value
+        if (saved != SYSTEM_TTS) byPkg.putIfAbsent(saved, ttsName(saved))
+        val sorted = byPkg.entries
+            .map { (pkg, label) -> TtsEngineOption(pkg, label) }
+            .sortedWith(compareBy<TtsEngineOption, String>(String.CASE_INSENSITIVE_ORDER) { it.label }.thenBy { it.packageName })
+        return listOf(TtsEngineOption(SYSTEM_TTS, ttsName(SYSTEM_TTS))) + sorted
+    }
 
     private fun releaseTts() {
         ttsGen++
@@ -358,29 +393,30 @@ object Voice {
         Call.hangUp()
     }
 
-    private fun ensureTts() {
+    private fun ensureTts(engine: String = _ttsEngine.value, allowFallback: Boolean = true) {
         val ctx = appCtx ?: return
         if (tts != null || ttsFailed) return
         ttsReady = false
-        // The chosen engine by name, not the default engine; no setLanguage()/setVoice(): the engine keeps
+        boundEngine = engine
+        // The chosen engine by name (or null for the system default); no setLanguage()/setVoice(): the engine keeps
         // the voice/model the person selected in its own app.
-        val engine = _ttsEngine.value
+        val bindPkg = ttsBindPackage(engine)
         val gen = ++ttsGen
-        val created = TextToSpeech(ctx, { status -> if (gen == ttsGen) onTtsInit(ctx, status, engine) }, engine)
-        // A missing engine may fail its init before the constructor returns.
-        if (ttsFailed) {
+        val created = TextToSpeech(ctx, { status -> if (gen == ttsGen) onTtsInit(ctx, status, engine, allowFallback) }, bindPkg)
+        // A missing engine may fail its init (and possibly start a fallback) before the constructor returns.
+        if (ttsFailed || gen != ttsGen) {
             runCatching { created.shutdown() }
             return
         }
         created.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
-            // Always Listening wake cue: its own utterance, kept out of [speaking] and the turn tracking.
-            override fun onStart(utteranceId: String?) { if (!isCue(utteranceId)) _speaking.value = true }
+            // Always Listening wake cue and voice test: their own utterances, kept out of [speaking] and the turn tracking.
+            override fun onStart(utteranceId: String?) { if (!isCueOrTest(utteranceId)) _speaking.value = true }
             // DarkProof voice: the last chunk read (or failed) ends the turn, for call mode.
-            override fun onDone(utteranceId: String?) { if (!cueEnded(utteranceId)) utteranceEnded(utteranceId) }
+            override fun onDone(utteranceId: String?) { if (!cueOrTestEnded(utteranceId)) utteranceEnded(utteranceId) }
             @Deprecated("Deprecated in Java")
-            override fun onError(utteranceId: String?) { if (!cueEnded(utteranceId)) utteranceEnded(utteranceId) }
-            override fun onError(utteranceId: String?, errorCode: Int) { if (!cueEnded(utteranceId)) utteranceEnded(utteranceId) }
-            override fun onStop(utteranceId: String?, interrupted: Boolean) { if (!cueEnded(utteranceId)) _speaking.value = false }
+            override fun onError(utteranceId: String?) { if (!cueOrTestEnded(utteranceId)) utteranceEnded(utteranceId) }
+            override fun onError(utteranceId: String?, errorCode: Int) { if (!cueOrTestEnded(utteranceId)) utteranceEnded(utteranceId) }
+            override fun onStop(utteranceId: String?, interrupted: Boolean) { if (!cueOrTestEnded(utteranceId)) _speaking.value = false }
         })
         tts = created
     }
@@ -389,13 +425,64 @@ object Voice {
     @Volatile private var cueId: String? = null
     @Volatile private var cueDone: CompletableDeferred<Unit>? = null
 
-    private fun isCue(id: String?): Boolean = id != null && id.startsWith(CUE_PREFIX)
+    // Settings "Test voice": kept out of [speaking], [turnEnd], and streamed-reply tracking.
+    @Volatile private var testId: String? = null
+    private var testPending = false
 
-    /** A cue utterance ended, failed or was stopped: wakes whoever waits. True when [id] was a cue. */
-    private fun cueEnded(id: String?): Boolean {
-        if (!isCue(id)) return false
-        if (id == cueId) cueDone?.complete(Unit)
-        return true
+    private fun isCue(id: String?): Boolean = id != null && id.startsWith(CUE_PREFIX)
+    private fun isTest(id: String?): Boolean = id != null && id.startsWith(TEST_PREFIX)
+    private fun isCueOrTest(id: String?): Boolean = isCue(id) || isTest(id)
+
+    /** A cue or test utterance ended, failed or was stopped: wakes cue waiters / clears test state. True when handled. */
+    private fun cueOrTestEnded(id: String?): Boolean {
+        if (isCue(id)) {
+            if (id == cueId) cueDone?.complete(Unit)
+            return true
+        }
+        if (isTest(id)) {
+            if (id == testId) testId = null
+            return true
+        }
+        return false
+    }
+
+    /** Speaks a short sample sentence through the selected TTS engine, even when reading replies aloud is off. */
+    fun testVoice(ctx: Context) {
+        if (appCtx == null) appCtx = ctx.applicationContext
+        stopTest()
+        // A failed engine is tried again, as when the voice is switched on.
+        if (ttsFailed) {
+            ttsFailed = false
+            releaseTts()
+        }
+        val t = tts
+        if (t != null && ttsReady) {
+            speakTestNow(t)
+            return
+        }
+        testPending = true
+        ensureTts()
+    }
+
+    /** Stops a running or pending voice test. */
+    fun stopTest() {
+        testPending = false
+        val id = testId
+        testId = null
+        if (id != null) {
+            runCatching { tts?.stop() }
+        }
+    }
+
+    private fun speakTestNow(t: TextToSpeech, behind: Boolean = false) {
+        val id = TEST_PREFIX + System.currentTimeMillis()
+        testId = id
+        runCatching { t.setAudioAttributes(mediaSpeechAttributes()) }
+        // Behind a reply being read or just queued ([behind]), never flushing it: a flushed reply would never report its end to call mode.
+        val mode = if (behind || _speaking.value) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
+        if (t.speak(TEST_PHRASE, mode, null, id) != TextToSpeech.SUCCESS) {
+            if (testId == id) testId = null
+        }
     }
 
     /**
@@ -443,22 +530,49 @@ object Voice {
         if (end) { _speaking.value = false; turnDone() }
     }
 
-    private fun onTtsInit(ctx: Context, status: Int, engine: String) {
+    private fun onTtsInit(ctx: Context, status: Int, engine: String, allowFallback: Boolean) {
         if (status == TextToSpeech.SUCCESS) {
             ttsReady = true
-            runCatching { tts?.setAudioAttributes(mediaSpeechAttributes()) }
+            val t = tts
+            runCatching { t?.setAudioAttributes(mediaSpeechAttributes()) }
             val queued = waiting
             val fin = waitingFinal
+            val runTest = testPending
             waiting = emptyList()
             waitingFinal = true
+            testPending = false
             if (queued.isNotEmpty() && _enabled.value) speak(queued, last = fin)
+            // After a reply that waited for the engine, never instead of it (its end is owed to call mode).
+            if (runTest) {
+                if (t != null) {
+                    speakTestNow(t, behind = queued.isNotEmpty() && _enabled.value)
+                } else {
+                    // Init answered before the constructor returned: speak once [tts] is set.
+                    testPending = true
+                    scope.launch {
+                        val tt = tts
+                        if (testPending && tt != null && ttsReady) {
+                            testPending = false
+                            speakTestNow(tt, behind = true)
+                        }
+                    }
+                }
+            }
         } else {
-            // No fallback to another engine: the voice stays silent and the rest of the app is unaffected.
             ttsReady = false
-            ttsFailed = true
-            waiting = emptyList()
             tts?.let { runCatching { it.shutdown() } }
             tts = null
+            val fallback = if (allowFallback) ttsFallbackEngine(engine) else null
+            if (fallback != null) {
+                Toast.makeText(ctx, "${ttsName(engine)} is not installed or not enabled. Using ${ttsName(fallback)}.", Toast.LENGTH_LONG).show()
+                ensureTts(fallback, allowFallback = false)
+                return
+            }
+            // SherpaTTS itself (or the fallback) failed: stay silent and leave the rest of the app unaffected.
+            ttsFailed = true
+            waiting = emptyList()
+            waitingFinal = true
+            testPending = false
             Toast.makeText(ctx, "${ttsName(engine)} is not installed or not enabled. Install it and pick a voice there.", Toast.LENGTH_LONG).show()
             // DarkProof voice: a call cannot go on without a voice.
             turnDone("${ttsName(engine)} is not installed or not enabled.")
@@ -473,7 +587,7 @@ object Voice {
     private fun speak(chunks: List<String>, append: Boolean = false, last: Boolean = true) {
         // DarkProof voice: call mode hears of a turn with nothing to read, or no voice to read it.
         if (chunks.isEmpty()) { if (last) turnDone(); return }
-        if (ttsFailed) { if (last) turnDone("${ttsName(_ttsEngine.value)} is not installed or not enabled."); return }
+        if (ttsFailed) { if (last) turnDone("${ttsName(boundEngine)} is not installed or not enabled."); return }
         val t = tts
         if (t == null || !ttsReady) {
             waiting = if (append) waiting + chunks else chunks
@@ -496,6 +610,8 @@ object Voice {
     fun stopSpeaking() {
         waiting = emptyList()
         waitingFinal = true
+        testPending = false
+        testId = null
         // DarkProof voice: streamed output: what was queued is gone, and this turn is not streamed again.
         streamHalt = Chat.state.value.let { st -> st.items.lastOrNull { it.kind == ChatItem.KIND_USER }?.id ?: "" }
         streamClear()
@@ -745,6 +861,8 @@ object Voice {
         pending = null
         waiting = emptyList()
         waitingFinal = true
+        testPending = false
+        testId = null
         streamClear()
         streamTurn = null
         streamHalt = null
@@ -759,6 +877,30 @@ object Voice {
 private const val CUE_PREFIX = "bigmoe-cue-"
 private const val CUE_READY_TIMEOUT_MS = 3000L
 private const val CUE_TIMEOUT_MS = 6000L
+
+/** Settings voice test utterance ids start with this. */
+private const val TEST_PREFIX = "bigmoe-test-"
+private const val TEST_PHRASE = "Hello, this is how replies will sound with this voice."
+
+/** Pure TTS engine choice helpers (kept free of Android classes for JVM unit tests). */
+internal fun normalizeTtsEngine(saved: String?): String =
+    saved?.trim()?.takeIf { it.isNotEmpty() } ?: Voice.SHERPA_ENGINE
+
+internal fun ttsBindPackage(engine: String): String? {
+    val normalized = normalizeTtsEngine(engine)
+    return if (normalized == Voice.SYSTEM_TTS) null else normalized
+}
+
+internal fun ttsFallbackEngine(failedEngine: String): String? =
+    if (failedEngine != Voice.SHERPA_ENGINE) Voice.SHERPA_ENGINE else null
+
+internal fun ttsDisplayName(engine: String): String = when (engine) {
+    Voice.SHERPA_ENGINE -> "SherpaTTS"
+    Voice.GOOGLE_TTS -> "Google Speech"
+    Voice.SYSTEM_TTS -> "System default"
+    Voice.NEUVOICE_TTS -> "NeuVoice"
+    else -> engine
+}
 
 /** Under TextToSpeech.getMaxSpeechInputLength() (4000 on current Android), with room to spare. */
 private const val SPEAK_CAP = 3500
