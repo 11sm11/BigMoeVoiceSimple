@@ -32,7 +32,10 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import com.atlas.bigmoe.voice.AlwaysListening
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import com.atlas.bigmoe.voice.Voice
+import com.atlas.bigmoe.voice.VoxNexusAsr
 import com.atlas.bigmoe.voice.WakeWordTokenizer
 
 /**
@@ -47,6 +50,14 @@ fun VoiceSection(open: Boolean, onToggle: () -> Unit) {
     val stt by Voice.sttEngine.collectAsStateWithLifecycle()
     val stream by Voice.streamOutput.collectAsStateWithLifecycle()
     val btMic by Voice.btMic.collectAsStateWithLifecycle()
+    val voxState by VoxNexusAsr.modelState.collectAsStateWithLifecycle()
+    var hfToken by remember { mutableStateOf("") }
+    val importZip = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) VoxNexusAsr.importFromZipUri(ctx, uri)
+    }
+    LaunchedEffect(open, stt) {
+        if (open || stt == Voice.STT_VOXNEXUS) VoxNexusAsr.refreshStatus(ctx)
+    }
     val ttsEngines = remember(open, tts) { Voice.availableTtsEngines(ctx) }
     val ttsLabel = ttsEngines.firstOrNull { it.packageName == tts }?.label ?: Voice.ttsName(tts)
     BmoeCard(padding = 12.dp) {
@@ -54,7 +65,7 @@ fun VoiceSection(open: Boolean, onToggle: () -> Unit) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("Input/Output Audio", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary, modifier = Modifier.weight(1f))
                 Text(
-                    "$ttsLabel · ${if (stt == Voice.STT_WHISPER) "Whisper" else "Android"}",
+                    "$ttsLabel · ${Voice.sttName(stt)}",
                     fontSize = 13.sp, color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Spacer(Modifier.width(8.dp))
@@ -96,6 +107,19 @@ fun VoiceSection(open: Boolean, onToggle: () -> Unit) {
         VoiceChoice("Whisper", "On this phone, through the Whisper app (F-Droid). Fetches its model once, then works offline.", stt == Voice.STT_WHISPER) {
             Voice.setSttEngine(ctx, Voice.STT_WHISPER)
         }
+        VoiceChoice("VoxNexus", "24M-parameter English ASR (~27 MB), runs on this phone with no separate app.", stt == Voice.STT_VOXNEXUS) {
+            Voice.setSttEngine(ctx, Voice.STT_VOXNEXUS)
+        }
+        if (stt == Voice.STT_VOXNEXUS) {
+            VoxNexusModelPanel(
+                state = voxState,
+                hfToken = hfToken,
+                onHfTokenChange = { hfToken = it },
+                onDownload = { VoxNexusAsr.downloadFromHuggingFace(ctx, hfToken) },
+                onImportZip = { importZip.launch(arrayOf("application/zip", "application/octet-stream", "*/*")) },
+                onDelete = { VoxNexusAsr.deleteModel(ctx) },
+            )
+        }
         SwitchRow(
             "Use Bluetooth headset mic",
             "Listen through a connected Bluetooth headset's microphone. With none connected, the phone's microphone is used.",
@@ -105,10 +129,60 @@ fun VoiceSection(open: Boolean, onToggle: () -> Unit) {
     }
 }
 
+@Composable
+private fun VoxNexusModelPanel(
+    state: VoxNexusAsr.ModelState,
+    hfToken: String,
+    onHfTokenChange: (String) -> Unit,
+    onDownload: () -> Unit,
+    onImportZip: () -> Unit,
+    onDelete: () -> Unit,
+) {
+    Column(Modifier.fillMaxWidth().padding(start = 32.dp, top = 4.dp, bottom = 6.dp)) {
+        when (state) {
+            is VoxNexusAsr.ModelState.Ready -> {
+                Text("VoxNexus-ASR-en-24M-v1 ready (on-device).", fontSize = 12.sp, color = MaterialTheme.colorScheme.primary)
+                OutlinedButton(
+                    onClick = onDelete,
+                    shape = Corner,
+                    modifier = Modifier.padding(top = 4.dp),
+                ) { Text("Remove model") }
+            }
+            is VoxNexusAsr.ModelState.Downloading -> {
+                Text(state.detail, fontSize = 12.sp, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            is VoxNexusAsr.ModelState.NotInstalled, is VoxNexusAsr.ModelState.Error -> {
+                val msg = if (state is VoxNexusAsr.ModelState.Error) state.message else
+                    "Model not installed (~25 MB). Download from Hugging Face (accept license at huggingface.co/voxnexusai/VoxNexus-ASR-en-24M-v1) or import VoxNexus-ASR-en-mnn.zip."
+                Text(
+                    msg,
+                    fontSize = 12.sp,
+                    color = if (state is VoxNexusAsr.ModelState.Error) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = hfToken,
+                    onValueChange = onHfTokenChange,
+                    label = { Text("Hugging Face token (optional for zip import)") },
+                    singleLine = true,
+                    visualTransformation = PasswordVisualTransformation(),
+                    modifier = Modifier.fillMaxWidth().padding(top = 6.dp),
+                )
+                Row(
+                    Modifier.fillMaxWidth().padding(top = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    OutlinedButton(onClick = onDownload, shape = Corner) { Text("Download") }
+                    OutlinedButton(onClick = onImportZip, shape = Corner) { Text("Import .zip") }
+                }
+            }
+        }
+    }
+}
+
 /** What leaves the phone, said where the engines are picked. */
 internal const val VOICE_PRIVACY =
     "Google's engines may send your voice, and the replies read to you, to Google. " +
-        "For voice that never leaves this phone: SherpaTTS out, Whisper in."
+        "For voice that never leaves this phone: SherpaTTS or NeuVoice out, Whisper or VoxNexus in."
 
 @Composable
 private fun VoiceChoice(label: String, help: String, selected: Boolean, onPick: () -> Unit) {
