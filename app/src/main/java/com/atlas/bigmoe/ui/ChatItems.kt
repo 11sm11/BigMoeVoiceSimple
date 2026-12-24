@@ -21,6 +21,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.res.painterResource
+import com.atlas.bigmoe.R
+import com.atlas.bigmoe.voice.Voice
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -65,6 +69,11 @@ private fun UserMessage(item: ChatItem, editable: Boolean) {
                 modifier = Modifier.widthIn(max = 320.dp).clip(BubbleCorner).combinedClickable(onClick = {}, onLongClick = { menu = true }),
             ) {
                 Column(Modifier.padding(horizontal = 12.dp, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (item.images.isNotEmpty()) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            item.images.forEach { src -> ImageThumb(src, MessageThumb) }
+                        }
+                    }
                     if (item.text.isNotEmpty()) Text(item.text, style = MaterialTheme.typography.bodyLarge, color = tokens.onBubble)
                 }
             }
@@ -104,12 +113,13 @@ private fun UserMessage(item: ChatItem, editable: Boolean) {
 }
 
 /**
- * The model's answer on a sheet, full width, its thinking folded above it; Copy, and Answer
- * again on the last one.
+ * The model's answer on a sheet, full width, its thinking folded above it; Copy, Answer
+ * again on the last one, and the Speak again icon.
  */
 @Composable
 private fun AssistantMessage(item: ChatItem, answerAgain: Boolean, enabled: Boolean) {
     val clipboard = LocalClipboardManager.current
+    val context = LocalContext.current
     Surface(color = tokens.surface, shape = SheetCorner, border = sheetBorder, modifier = Modifier.fillMaxWidth()) {
         Column(verticalArrangement = Arrangement.spacedBy(4.dp), modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
             // DarkProof: isNotBlank: a thinking span that holds only whitespace is not drawn.
@@ -128,6 +138,12 @@ private fun AssistantMessage(item: ChatItem, answerAgain: Boolean, enabled: Bool
                             onClick = { Chat.answerAgain() }, enabled = enabled,
                             contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
                         ) { Text("Answer again", style = MaterialTheme.typography.labelMedium) }
+                    }
+                    // DarkProof voice: Speak again reads this answer aloud through the voice output, stopping anything read now.
+                    if (item.text.isNotEmpty()) {
+                        IconButton(onClick = { Voice.speakAgain(context, item.text) }) {
+                            Icon(painterResource(R.drawable.ic_volume_up), contentDescription = "Speak again", modifier = Modifier.size(20.dp))
+                        }
                     }
                 }
             }

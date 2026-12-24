@@ -1,10 +1,13 @@
 package com.atlas.bigmoe.ui
 
 import android.Manifest
+import android.content.ActivityNotFoundException
+import android.net.Uri
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -33,6 +36,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.core.content.FileProvider
 import androidx.compose.ui.platform.LocalFocusManager
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
@@ -48,6 +52,10 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.atlas.bigmoe.R
 import com.atlas.bigmoe.chat.Chat
+import com.atlas.bigmoe.chat.DocumentFiles
+import com.atlas.bigmoe.chat.FileAttachments
+import com.atlas.bigmoe.chat.ImageAttachments
+import com.atlas.bigmoe.chat.ImageShrink
 import com.atlas.bigmoe.chat.ConversationSummary
 import com.atlas.bigmoe.chat.ItemReducer
 import com.atlas.bigmoe.chat.Prefill
@@ -60,6 +68,9 @@ import com.atlas.bigmoe.voice.Voice
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.InputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -68,7 +79,8 @@ import java.util.Locale
  * The chat, laid out as DarkProof's ChatScreen: the conversations (held by the BigMo server,
  * docs/agent.md) in a drawer; the open one in the middle as its messages; the composer at the bottom
  * where a thumb reaches it, with DarkProof's voice controls (replies read aloud, microphone, call).
- * Standalone: no models, plan, tools, images or figures of a local engine; the server answers.
+ * Standalone: no models, plan, tools or figures of a local engine; the server answers. Images and
+ * files go with a message from the composer's "+" menu, as in Vocal MOE.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -438,13 +450,139 @@ private fun Composer() {
     var prompt by rememberSaveable { mutableStateOf("") }
     // DarkProof voice: why the microphone could not listen.
     var voiceError by remember { mutableStateOf("") }
+    // The images going with the next message, as the data URLs they will be sent as. Not saved
+    // across a process death: a few photos are more than a saved state may hold.
+    var images by remember { mutableStateOf(listOf<String>()) }
+    var imageError by remember { mutableStateOf("") }
+    // Vocal MOE: the file picked with "File", read into the labelled block that goes before the
+    // question (a text file, or a PDF's text); a scanned PDF goes as its pages, in [images].
+    var fileBlock by remember { mutableStateOf<String?>(null) }
+    var fileName by remember { mutableStateOf("") }
+    var fileNotice by remember { mutableStateOf("") }
+    var analyzing by remember { mutableStateOf(false) }
+    // Vocal MOE: the page images a scanned PDF put in [images], so removing its chip removes them.
+    var filePages by remember { mutableStateOf(listOf<String>()) }
+    // Where the camera writes: kept across the camera activity, which may have this one killed meanwhile.
+    var cameraUri by rememberSaveable { mutableStateOf<String?>(null) }
+
+    // The bytes are read off the main thread (a photo is megabytes); the rules (how many, how
+    // large, images only: the web composer's, in ImageAttachments) and every write of the screen's
+    // state run on it. Of a pick with several refusals the first reason stays under the thumbnails,
+    // and nothing past the count limit is read: the rule the three UIs share.
+    fun attach(uris: List<Uri>, deleteAfter: Boolean = false) {
+        if (uris.isEmpty()) return
+        scope.launch {
+            imageError = ""
+            for (uri in uris) {
+                if (images.size >= ImageAttachments.MAX_IMAGES) {
+                    if (imageError.isEmpty()) imageError = ImageAttachments.accept(ImageAttachments.DEFAULT_MIME, 0, images.size).orEmpty()
+                    if (deleteAfter) withContext(Dispatchers.IO) { runCatching { ctx.contentResolver.delete(uri, null, null) } }
+                    break
+                }
+                val (mime, bytes) = withContext(Dispatchers.IO) {
+                    val mime = ctx.contentResolver.getType(uri)
+                    // Sent at the size Vocal MOE sends a photo at by default (shrunk and turned upright here),
+                    // so a larger original may be read before it is.
+                    val longSide = ImageShrink.LONG_SIDE
+                    val limit = if (longSide > 0) 3 * ImageAttachments.MAX_BYTES else ImageAttachments.MAX_BYTES
+                    val raw = runCatching { ctx.contentResolver.openInputStream(uri)?.use { readUpTo(it, limit + 1) } }.getOrNull()
+                    if (deleteAfter) runCatching { ctx.contentResolver.delete(uri, null, null) }
+                    if (raw == null || raw.size > limit || mime?.startsWith("image/") != true) mime to raw
+                    else ImageShrink.shrink(mime, raw, longSide)
+                }
+                val why = if (bytes == null) Words.t("composer.image.unreadable") else ImageAttachments.accept(mime, bytes.size.toLong(), images.size)
+                if (why != null) {
+                    if (imageError.isEmpty()) imageError = why
+                    continue
+                }
+                images = images + ImageAttachments.dataUrl(mime, bytes!!)
+            }
+        }
+    }
+
+    // Vocal MOE: the system file picker, for a text file or a PDF; no storage permission.
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
+        if (uri != null) scope.launch {
+            analyzing = true
+            imageError = ""
+            fileNotice = ""
+            val budget = FileAttachments.charBudget(server.nCtx, -1)
+            val slots = ImageAttachments.MAX_IMAGES - images.size
+            val vision = server.vision
+            val result = withContext(Dispatchers.IO) {
+                DocumentFiles.read(ctx, uri, budget, vision, slots, ImageShrink.LONG_SIDE)
+            }
+            when (result) {
+                is DocumentFiles.Result.Text -> {
+                    images = images - filePages.toSet()
+                    filePages = emptyList()
+                    fileBlock = result.block
+                    fileName = result.name
+                    if (result.truncated) fileNotice = "\"" + result.name + "\" was cut to fit the model's context."
+                }
+                is DocumentFiles.Result.Pages -> {
+                    images = (images - filePages.toSet()) + result.images
+                    filePages = result.images
+                    fileBlock = null
+                    fileName = result.name
+                    fileNotice = if (result.pagesTotal > result.images.size) {
+                        "\"" + result.name + "\" is a scanned PDF: its first ${result.images.size} of ${result.pagesTotal} pages go as images."
+                    } else {
+                        "\"" + result.name + "\" is a scanned PDF: its pages go as images."
+                    }
+                }
+                is DocumentFiles.Result.Error -> imageError = result.message
+            }
+            analyzing = false
+        }
+    }
+    // The system photo picker: several at once, image types only, and no storage permission.
+    val pickImages = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(ImageAttachments.MAX_IMAGES)) { uris ->
+        attach(uris)
+    }
+    // The camera app writes into this app's cache through the FileProvider; the bytes are read
+    // into the message and the file dropped. The contract needs no CAMERA permission.
+    val takePicture = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken ->
+        val uri = cameraUri?.let(Uri::parse)
+        cameraUri = null
+        if (uri != null) {
+            if (taken) attach(listOf(uri), deleteAfter = true) else runCatching { ctx.contentResolver.delete(uri, null, null) }
+        }
+    }
+    fun capture() {
+        val dir = File(ctx.cacheDir, "camera").apply { mkdirs() }
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.fileprovider", File(dir, "capture-${System.currentTimeMillis()}.jpg"))
+        cameraUri = uri.toString()
+        try {
+            takePicture.launch(uri)
+        } catch (_: ActivityNotFoundException) {
+            cameraUri = null
+            imageError = "No camera app is installed"
+        }
+    }
 
     // DarkProof voice: what was heard goes the Send button's way (the same Chat.send); a send not
-    // taken puts the words in the field, so nothing is lost. The typed prompt is left alone.
+    // taken puts the words in the field, with the images and the file, so nothing is lost. The typed prompt is left alone.
     fun sendHeard(text: String) {
-        Chat.send(text) { ok ->
+        val attached = images
+        val file = fileBlock
+        val fileLabel = fileName
+        val notice = fileNotice
+        val pages = filePages
+        images = emptyList()
+        imageError = ""
+        fileBlock = null
+        fileName = ""
+        fileNotice = ""
+        filePages = emptyList()
+        Chat.send(FileAttachments.compose(listOfNotNull(file), text), attached) { ok ->
             if (!ok) scope.launch {
                 prompt = text
+                images = attached
+                fileBlock = file
+                fileName = fileLabel
+                fileNotice = notice
+                filePages = pages
                 // DarkProof voice: a call ends when its words were not taken.
                 Call.hangUp()
             }
@@ -523,6 +661,55 @@ private fun Composer() {
         modifier = Modifier.fillMaxWidth().imePadding().padding(horizontal = 12.dp).padding(top = 4.dp, bottom = 10.dp),
     ) {
         Column(Modifier.fillMaxWidth()) {
+            if (images.isNotEmpty() || fileName.isNotEmpty()) {
+                Row(
+                    Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp).padding(top = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    images.forEachIndexed { i, src ->
+                        Box {
+                            ImageThumb(src, ComposerThumb)
+                            FilledIconButton(
+                                onClick = { images = images.filterIndexed { k, _ -> k != i } },
+                                modifier = Modifier.align(Alignment.TopEnd).padding(2.dp).size(20.dp),
+                                colors = IconButtonDefaults.filledIconButtonColors(containerColor = tokens.surface, contentColor = tokens.text),
+                            ) { Icon(Icons.Filled.Close, contentDescription = Words.t("composer.image.remove"), Modifier.size(14.dp)) }
+                        }
+                    }
+                    // Vocal MOE: the file going with the next message, removed with its x.
+                    if (fileName.isNotEmpty()) {
+                        Surface(
+                            shape = Corner, color = tokens.surface2, border = BorderStroke(1.dp, tokens.line),
+                            modifier = Modifier.height(ComposerThumb),
+                        ) {
+                            Row(Modifier.padding(start = 12.dp, end = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Text(fileName, style = MaterialTheme.typography.bodySmall, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 160.dp))
+                                IconButton(onClick = { images = images - filePages.toSet(); filePages = emptyList(); fileBlock = null; fileName = ""; fileNotice = "" }, modifier = Modifier.size(28.dp)) {
+                                    Icon(Icons.Filled.Close, contentDescription = "Remove file", Modifier.size(14.dp))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            // Vocal MOE: while a picked file is read, and a cut file or a scanned PDF's pages.
+            if (analyzing) {
+                Text("Analyzing document…", style = MaterialTheme.typography.bodySmall, color = tokens.muted, modifier = Modifier.padding(horizontal = 16.dp).padding(top = 6.dp))
+            }
+            if (fileNotice.isNotEmpty()) {
+                Text(fileNotice, style = MaterialTheme.typography.bodySmall, color = tokens.muted, modifier = Modifier.padding(horizontal = 16.dp).padding(top = 6.dp))
+            }
+            if (imageError.isNotEmpty()) {
+                Text(imageError, color = tokens.err, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp).padding(top = 6.dp))
+            }
+            var more by remember { mutableStateOf(false) }
+            // Whether an image can go: the loaded model reads them (GET /api/info, model.vision).
+            // The entries stay, disabled, with the reason: the feature is learnt by seeing it.
+            val imageWhy = when {
+                !server.serverUp || server.modelState != "ready" || server.model == null -> Words.t("composer.image.noModel")
+                !server.vision -> Words.t("composer.image.noVision")
+                else -> null
+            }
             // DarkProof voice: why the microphone could not listen.
             if (voiceError.isNotEmpty()) {
                 Text(voiceError, color = tokens.err, style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(horizontal = 16.dp).padding(top = 6.dp))
@@ -547,6 +734,38 @@ private fun Composer() {
                 Modifier.fillMaxWidth().padding(start = 4.dp, end = 12.dp, bottom = 8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
+                // Vocal MOE: the "+" menu holds the other ways in: an image from the photos, a photo taken
+                // now, a text file or a PDF.
+                Box {
+                    IconButton(onClick = { more = true }) { Icon(Icons.Filled.Add, contentDescription = Words.t("composer.more")) }
+                    DropdownMenu(expanded = more, onDismissRequest = { more = false }) {
+                        DropdownMenuItem(
+                            text = { Text(Words.t("composer.image")) },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_image), null) },
+                            enabled = imageWhy == null,
+                            onClick = { more = false; pickImages.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        )
+                        DropdownMenuItem(
+                            text = { Text(Words.t("composer.camera")) },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_photo_camera), null) },
+                            enabled = imageWhy == null,
+                            onClick = { more = false; capture() },
+                        )
+                        // Vocal MOE: a text file or a PDF, for every model.
+                        DropdownMenuItem(
+                            text = { Text("File") },
+                            leadingIcon = { Icon(painterResource(R.drawable.ic_description), null) },
+                            enabled = !analyzing,
+                            onClick = { more = false; pickFile.launch(FileAttachments.PICKER_TYPES) },
+                        )
+                        if (imageWhy != null) {
+                            Text(
+                                imageWhy, style = MaterialTheme.typography.bodySmall, color = tokens.muted,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp).widthIn(max = 240.dp),
+                            )
+                        }
+                    }
+                }
                 // DarkProof voice: replies read aloud, on or off (off by default).
                 IconButton(onClick = { Voice.setEnabled(ctx, !voiceOn) }) {
                     Icon(
@@ -590,11 +809,31 @@ private fun Composer() {
                             // Drop focus so the keyboard retracts: the answer streams into the space it covered.
                             focus.clearFocus()
                             val text = prompt
+                            val attached = images
+                            val file = fileBlock
+                            val fileLabel = fileName
+                            val notice = fileNotice
+                            val pages = filePages
                             prompt = ""
+                            images = emptyList()
+                            imageError = ""
+                            fileBlock = null
+                            fileName = ""
+                            fileNotice = ""
+                            filePages = emptyList()
                             // Not taken: what was to go comes back, and the error card says why.
-                            Chat.send(text) { ok -> if (!ok) scope.launch { prompt = text } }
+                            Chat.send(FileAttachments.compose(listOfNotNull(file), text), attached) { ok ->
+                                if (!ok) scope.launch {
+                                    prompt = text
+                                    images = attached
+                                    fileBlock = file
+                                    fileName = fileLabel
+                                    fileNotice = notice
+                                    filePages = pages
+                                }
+                            }
                         },
-                        enabled = prompt.isNotBlank() && server.serverUp && !chat.sending,
+                        enabled = (prompt.isNotBlank() || images.isNotEmpty() || fileBlock != null) && !analyzing && server.serverUp && !chat.sending,
                     ) { Icon(Icons.AutoMirrored.Filled.Send, contentDescription = Words.t("composer.send")) }
                 }
             }
@@ -770,4 +1009,22 @@ private fun SystemPromptDialog(id: String?, current: String, onDismiss: () -> Un
         },
         dismissButton = { TextButton(onClick = onDismiss) { Text(Words.t("action.close")) } },
     )
+}
+
+
+/** The thumbnail of an image waiting to be sent: smaller than in the transcript, it sits above the keyboard. */
+private val ComposerThumb = 64.dp
+
+/** Up to [limit] bytes of [input]: a file past the largest image allowed is refused without being read whole. */
+private fun readUpTo(input: InputStream, limit: Long): ByteArray {
+    val out = ByteArrayOutputStream()
+    val buf = ByteArray(64 * 1024)
+    var left = limit
+    while (left > 0) {
+        val n = input.read(buf, 0, minOf(buf.size.toLong(), left).toInt())
+        if (n < 0) break
+        out.write(buf, 0, n)
+        left -= n
+    }
+    return out.toByteArray()
 }

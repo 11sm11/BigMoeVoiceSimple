@@ -41,6 +41,10 @@ data class ServerState(
     val model: String? = null,
     /** The server's session state: empty, planning, loading, ready or error. */
     val modelState: String = "",
+    /** The loaded model reads images: it was loaded with its projector file (model.vision, docs/server-api.md, "Images"). */
+    val vision: Boolean = false,
+    /** The loaded model's context in tokens (model.n_ctx), 0 when the server does not say: how much of an attached file fits. */
+    val nCtx: Int = 0,
 ) {
     /** A message can go: the server answers. A missing model is the server's to say (`no_model`). */
     val ready get() = serverUp
@@ -166,7 +170,10 @@ object Server {
         val m = o.optJSONObject("model")
         val name = m?.optString("name")?.takeIf { it.isNotEmpty() }
             ?: m?.optString("path")?.substringAfterLast('/')?.substringAfterLast('\\')?.takeIf { it.isNotEmpty() }
-        return copy(model = name, modelState = o.optString("state", modelState))
+        return copy(
+            model = name, modelState = o.optString("state", modelState),
+            vision = ServerInfoParse.vision(o), nCtx = ServerInfoParse.nCtx(o),
+        )
     }
 
     // ── the event stream ──
