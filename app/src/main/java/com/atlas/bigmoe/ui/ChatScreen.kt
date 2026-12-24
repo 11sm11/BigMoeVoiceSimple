@@ -52,6 +52,8 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.atlas.bigmoe.R
 import com.atlas.bigmoe.chat.Chat
+import com.atlas.bigmoe.chat.ChatRow
+import com.atlas.bigmoe.chat.GeneratedImages
 import com.atlas.bigmoe.chat.DocumentFiles
 import com.atlas.bigmoe.chat.FileAttachments
 import com.atlas.bigmoe.chat.ImageAttachments
@@ -322,6 +324,8 @@ private fun Transcript(modifier: Modifier) {
     val chat by Chat.state.collectAsStateWithLifecycle()
     val listState = rememberLazyListState()
     val shown = chat.items
+    // The items with the /imagine images the PC keeps with this conversation, each after its item.
+    val rows = remember(shown, chat.chatImages) { ChatRow.place(shown, chat.chatImages) }
     val againOn = remember(shown) { ItemReducer.answerAgainOn(shown) }
     val working = chat.running && shown.lastOrNull()?.streaming != true
     val total = shown.size + (if (working || chat.sending) 1 else 0) + (if (chat.error != null) 1 else 0)
@@ -351,15 +355,26 @@ private fun Transcript(modifier: Modifier) {
         if (chat.opening) {
             LinearProgressIndicator(Modifier.fillMaxWidth().align(Alignment.TopCenter))
         }
-        val empty = shown.isEmpty() && chat.error == null && !chat.sending && !chat.opening
+        val empty = shown.isEmpty() && chat.chatImages.isEmpty() && chat.error == null && !chat.sending && !chat.opening
         LazyColumn(
             state = listState,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp),
         ) {
-            items(shown) { item ->
-                ItemView(item, answerAgain = item.id == againOn, running = chat.running || chat.sending)
+            items(rows) { row ->
+                when (row) {
+                    is ChatRow.Item -> ItemView(row.item, answerAgain = row.item.id == againOn, running = chat.running || chat.sending)
+                    is ChatRow.Image -> ImagineImage(row.image)
+                }
+            }
+            if (chat.imagining) {
+                item(key = "imagining") {
+                    Text(
+                        if (chat.editing) "Editing the image on the PC…" else "Making the image on the PC…",
+                        style = MaterialTheme.typography.bodySmall, color = tokens.muted,
+                    )
+                }
             }
             if (working || chat.sending) {
                 item(key = "working") { WaitingRow(chat.sending, chat.prefill) }
@@ -809,6 +824,29 @@ private fun Composer() {
                             // Drop focus so the keyboard retracts: the answer streams into the space it covered.
                             focus.clearFocus()
                             val text = prompt
+                            // /imagine <description>: drawn on the PC, without asking the model.
+                            val imagine = if (images.isEmpty() && fileBlock == null) GeneratedImages.imaginePrompt(text) else null
+                            if (imagine != null) {
+                                prompt = ""
+                                Chat.imagine(imagine) { ok -> if (!ok) scope.launch { prompt = text } }
+                                return@FilledIconButton
+                            }
+                            // /edit <instructions>: edits the attached photo, or else the latest image
+                            // made in this chat, on the PC, without asking the model.
+                            val edit = if (fileBlock == null) GeneratedImages.editPrompt(text) else null
+                            if (edit != null) {
+                                val attachedPhoto = images.firstOrNull()
+                                val attached = images
+                                prompt = ""
+                                images = emptyList()
+                                Chat.edit(edit, attachedPhoto) { ok ->
+                                    if (!ok) scope.launch {
+                                        prompt = text
+                                        images = attached
+                                    }
+                                }
+                                return@FilledIconButton
+                            }
                             val attached = images
                             val file = fileBlock
                             val fileLabel = fileName

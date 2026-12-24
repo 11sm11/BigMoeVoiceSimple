@@ -73,6 +73,38 @@ class Api(private val baseUrl: String, private val apiKey: String) {
     fun systemPrompt(id: String): JSONObject = getJson("/api/conversations/" + seg(id) + "/system", QUICK_MS)
     fun stopConversation(id: String): JSONObject = send("POST", "/api/conversations/" + seg(id) + "/stop", null, SLOW_MS)
 
+    // ── images made on the PC (Vocal MOE Windows: local image generation) ──
+
+    /** The /imagine images kept with conversation [id]: [{id, file, prompt, after}]. */
+    fun generatedChatImages(id: String): JSONArray = JSONArray(get("/api/generated-images/chat/" + seg(id), QUICK_MS))
+
+    /** A generated image's bytes, by its bare file name. */
+    fun generatedImage(file: String): ByteArray {
+        val c = open("GET", "/api/generated-images/file/" + seg(file), write = false, readTimeoutMs = QUICK_MS)
+        try {
+            val code = c.responseCode
+            if (code in 200..299) return c.inputStream.use { it.readBytes() }
+            val text = runCatching { c.errorStream?.use { it.readBytes().toString(Charsets.UTF_8) } }.getOrNull().orEmpty()
+            throw ApiException(code, errorMessage(code, text), errorCode(text))
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** /imagine: the PC draws [prompt] and keeps the image with conversation [id], after the item [after]. */
+    fun imagine(id: String, prompt: String, after: String): JSONObject = imagine(id, prompt, after, null, null)
+
+    /**
+     * /imagine, or /edit when [referenceFile] (a saved image's bare name) or [referenceImage] (an
+     * attached image as a data URL) is given: the PC then edits that image instead of drawing a new one.
+     */
+    fun imagine(id: String, prompt: String, after: String, referenceFile: String?, referenceImage: String?): JSONObject {
+        val body = JSONObject().put("conversation", id).put("prompt", prompt).put("after", after)
+        if (!referenceImage.isNullOrEmpty()) body.put("referenceImage", referenceImage)
+        else if (!referenceFile.isNullOrEmpty()) body.put("referenceFile", referenceFile)
+        return send("POST", "/api/generated-images/imagine", body, SLOW_MS)
+    }
+
     private fun seg(s: String) = java.net.URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
     // ── streams ──

@@ -36,6 +36,12 @@ data class ChatUi(
     val profile: String = "",
     /** The people known: from the tagged conversation titles on the server, and those named here. */
     val people: List<String> = emptyList(),
+    /** The /imagine images the PC keeps with the open conversation, each after the item it follows. */
+    val chatImages: List<ChatImage> = emptyList(),
+    /** An /imagine sent from here is being drawn on the PC. */
+    val imagining: Boolean = false,
+    /** The /imagine being drawn is an /edit, so the transcript says it is editing. */
+    val editing: Boolean = false,
 ) {
     /** The system prompt the person set: the open conversation's, else the new chat's. */
     val system get() = open?.system ?: draftSystem
@@ -224,6 +230,81 @@ object Chat {
         }
     }
 
+    /**
+     * The /imagine images kept with conversation [id] on the PC. A server without image generation
+     * (older, or not the Windows app) answers 404, which leaves none.
+     */
+    private fun loadChatImages(id: String) {
+        val list = runCatching { ChatImage.list(Server.api().generatedChatImages(id)) }.getOrDefault(emptyList())
+        _state.update { if (it.open?.id == id) it.copy(chatImages = list) else it }
+    }
+
+    /**
+     * /imagine [prompt]: drawn on the PC without asking the model, and kept with the open
+     * conversation, after its last item (a new chat is made first, as a first message makes one).
+     * [onDone] hears whether the image was made, so the composer can put the words back when not.
+     */
+    fun imagine(prompt: String, onDone: (Boolean) -> Unit = {}) = imagine(prompt, null, null, onDone)
+
+    /**
+     * /edit [prompt]: as [imagine], but the PC edits an image: the attached one ([referenceImage], a
+     * data URL), or else the latest generated image of the open conversation ([referenceFile] null
+     * then finds it). With neither, nothing is sent and the error card says to attach or generate one.
+     */
+    fun edit(prompt: String, referenceImage: String?, onDone: (Boolean) -> Unit = {}) {
+        if (prompt.isBlank()) {
+            _state.update { it.copy(error = "Say how to edit the image: /edit <instructions>.", errorCode = "") }
+            onDone(false)
+            return
+        }
+        val s = _state.value
+        val file = if (referenceImage.isNullOrEmpty()) GeneratedImages.latestImage(s.items, s.chatImages) else null
+        if (referenceImage.isNullOrEmpty() && file == null) {
+            _state.update { it.copy(error = "Attach an image or generate one first, then use /edit <instructions>.", errorCode = "") }
+            onDone(false)
+            return
+        }
+        imagine(prompt, file, referenceImage, onDone)
+    }
+
+    private fun imagine(prompt: String, referenceFile: String?, referenceImage: String?, onDone: (Boolean) -> Unit) {
+        val s = _state.value
+        if (prompt.isBlank() || s.imagining) {
+            onDone(false)
+            return
+        }
+        val editing = !referenceFile.isNullOrEmpty() || !referenceImage.isNullOrEmpty()
+        _state.update { it.copy(imagining = true, editing = editing, error = null, errorCode = "") }
+        scope.launch {
+            var ok = false
+            try {
+                val api = Server.api()
+                var open = _state.value.open
+                if (open == null) {
+                    val who = _state.value.profile
+                    val body = newConversationBody(prompt, _state.value.draftSystem, who)
+                    open = ConversationSummary.of(api.createConversation(body))
+                    val made = open
+                    _state.update { it.copy(open = made, items = emptyList(), chatImages = emptyList(), draftSystem = "", conversations = listOf(made) + it.conversations.filter { c -> c.id != made.id }) }
+                    profiles?.let { it.setLast(who, made.id); runCatching { it.save() } }
+                }
+                val after = _state.value.items.lastOrNull()?.id.orEmpty()
+                val r = api.imagine(open.id, prompt, after, referenceFile, referenceImage)
+                if (r.optBoolean("ok", false)) {
+                    ok = true
+                    loadChatImages(open.id)
+                } else {
+                    _state.update { it.copy(error = r.optString("message").ifEmpty { "The image could not be made." }) }
+                }
+            } catch (t: Throwable) {
+                fail(t)
+            } finally {
+                _state.update { it.copy(imagining = false, editing = false) }
+                onDone(ok)
+            }
+        }
+    }
+
     // ── conversations ──
 
     suspend fun refreshConversations() = withContext(Dispatchers.IO) {
@@ -249,7 +330,7 @@ object Chat {
         profiles?.let { it.setLast(it.name(), null); runCatching { it.save() } }
         // A new chat starts with the active system prompt (the one last set or loaded from a preset).
         val active = prompts?.active() ?: ""
-        _state.update { it.copy(open = null, items = emptyList(), error = null, errorCode = "", draftSystem = active, prefill = null) }
+        _state.update { it.copy(open = null, items = emptyList(), chatImages = emptyList(), error = null, errorCode = "", draftSystem = active, prefill = null) }
     }
 
     /**
@@ -290,7 +371,8 @@ object Chat {
     private fun reopen(id: String) {
         try {
             val c = ConversationFull.of(Server.api().conversation(id))
-            _state.update { it.copy(open = c.summary, items = c.items, opening = false) }
+            _state.update { it.copy(open = c.summary, items = c.items, opening = false, chatImages = if (it.open?.id == id) it.chatImages else emptyList()) }
+            loadChatImages(id)
             // A tagged chat opened from the list makes its person the one chatting, and is the chat
             // they go on with; an untagged chat is remembered for no one named.
             profiles?.let { who ->

@@ -31,6 +31,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.unit.dp
 import com.atlas.bigmoe.chat.Chat
 import com.atlas.bigmoe.chat.ChatItem
+import com.atlas.bigmoe.chat.GeneratedImages
 
 /**
  * One item of a conversation, by its kind (docs/agent.md). [answerAgain]: this is the last answer,
@@ -48,6 +49,8 @@ fun ItemView(
             AssistantMessage(item, answerAgain = answerAgain, enabled = !running)
         }
         ChatItem.KIND_NOTICE -> NoticeRow(item)
+        // An image the model's generate_image tool made on the PC, named in its result.
+        ChatItem.KIND_TOOL -> GeneratedImages.toolImages(item).forEach { GeneratedImage(it) }
         else -> {}
     }
 }
