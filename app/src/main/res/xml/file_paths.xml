@@ -1,8 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- What the FileProvider may hand out: the cache folder the camera app writes a photo for the chat into
-     (as in Vocal MOE). It exposes nothing else. -->
+     (as in Vocal MOE), and the cache folder a generated image is copied to the clipboard from. It exposes nothing else. -->
 <paths>
     <cache-path
         name="camera"
         path="camera/" />
+    <cache-path
+        name="shared_images"
+        path="shared_images/" />
 </paths>

@@ -1,6 +1,8 @@
 package com.atlas.bigmoe.ui
 
 import android.Manifest
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.pm.PackageManager
@@ -14,6 +16,7 @@ import android.util.LruCache
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
@@ -21,6 +24,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.material3.MaterialTheme
@@ -38,7 +42,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.text.style.TextAlign
@@ -48,6 +51,7 @@ import com.atlas.bigmoe.engine.ApiException
 import com.atlas.bigmoe.engine.Server
 import kotlinx.coroutines.CancellationException
 import androidx.core.content.ContextCompat
+import androidx.core.content.FileProvider
 import java.io.File
 import java.io.IOException
 import kotlinx.coroutines.Dispatchers
@@ -153,14 +157,22 @@ fun GeneratedImage(file: String, modifier: Modifier = Modifier) {
     }
     val s = state
     if (s is GeneratedState.Loaded) {
-        Column(modifier.widthIn(max = 512.dp).fillMaxWidth()) {
-            Image(
-                s.bitmap.asImageBitmap(),
-                contentDescription = "Generated image",
-                contentScale = ContentScale.FillWidth,
-                modifier = Modifier.fillMaxWidth().clip(SmallCorner),
-            )
-            DownloadImageButton(file)
+        // The image card frame: the picture, then Download and Copy on the frame under it.
+        Surface(
+            color = tokens.surface,
+            shape = SmallCorner,
+            border = sheetBorder,
+            modifier = modifier.widthIn(max = 512.dp).fillMaxWidth(),
+        ) {
+            Column {
+                Image(
+                    s.bitmap.asImageBitmap(),
+                    contentDescription = "Generated image",
+                    contentScale = ContentScale.FillWidth,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+                ImageActionBar(file)
+            }
         }
         return
     }
@@ -194,7 +206,69 @@ fun GeneratedImage(file: String, modifier: Modifier = Modifier) {
     }
 }
 
-/** A compact "Download" button under a loaded image: saves the full-resolution PNG to Pictures/Vocal MOE. */
+/**
+ * Writes the full-resolution PNG of [file] to cache/shared_images, where the FileProvider may hand it out,
+ * and puts its content URI on the clipboard so another app can paste the image.
+ */
+private fun copyImageToClipboard(ctx: Context, file: String) {
+    val name = file.substringAfterLast('/').ifEmpty { "image.png" }.let { if (it.endsWith(".png")) it else "$it.png" }
+    val dir = File(ctx.cacheDir, "shared_images")
+    if (!dir.exists() && !dir.mkdirs()) throw IOException("Could not prepare the image.")
+    val out = File(dir, name)
+    out.writeBytes(generatedPng(file))
+    val uri = FileProvider.getUriForFile(ctx, ctx.packageName + ".fileprovider", out)
+    val clipboard = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+    clipboard.setPrimaryClip(ClipData.newUri(ctx.contentResolver, name, uri))
+}
+
+/** The compact action bar on the image card frame: Download (to Pictures/Vocal MOE) and Copy (to the clipboard). */
+@Composable
+private fun ImageActionBar(file: String) {
+    Row(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth().padding(horizontal = 4.dp),
+    ) {
+        DownloadImageButton(file)
+        CopyImageButton(file)
+    }
+}
+
+/** A compact "Copy" button: copies the full-resolution PNG image to the clipboard. */
+@Composable
+private fun CopyImageButton(file: String) {
+    val ctx = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var copying by remember(file) { mutableStateOf(false) }
+    var copied by remember(file) { mutableStateOf(false) }
+    TextButton(
+        enabled = !copying,
+        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
+        onClick = {
+            if (!copying) {
+                copying = true
+                scope.launch {
+                    val result = withContext(Dispatchers.IO) { runCatching { copyImageToClipboard(ctx, file) } }
+                    copying = false
+                    result.onSuccess {
+                        copied = true
+                        Toast.makeText(ctx, "Image copied", Toast.LENGTH_SHORT).show()
+                    }.onFailure {
+                        Toast.makeText(ctx, "Couldn't copy the image: " + (it.message ?: "unknown error"), Toast.LENGTH_LONG).show()
+                    }
+                }
+            }
+        },
+    ) {
+        Text(
+            if (copying) "Copying…" else if (copied) "Copied" else "Copy",
+            style = MaterialTheme.typography.labelSmall,
+            color = tokens.muted,
+        )
+    }
+}
+
+/** A compact "Download" button: saves the full-resolution PNG to Pictures/Vocal MOE. */
 @Composable
 private fun DownloadImageButton(file: String) {
     val ctx = LocalContext.current
@@ -223,8 +297,9 @@ private fun DownloadImageButton(file: String) {
     val askStorage = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
         if (granted) save() else Toast.makeText(ctx, "Storage permission is needed to save to Pictures.", Toast.LENGTH_LONG).show()
     }
-    Row(Modifier.fillMaxWidth()) {
+    Row {
         TextButton(
+            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
             enabled = !saving,
             onClick = {
                 if (Build.VERSION.SDK_INT < 29 &&
