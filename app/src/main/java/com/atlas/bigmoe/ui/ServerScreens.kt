@@ -75,6 +75,7 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
     var alwaysListeningOpen by rememberSaveable { mutableStateOf(true) }
     val chat by com.atlas.bigmoe.chat.Chat.state.collectAsStateWithLifecycle()
     var showProfile by remember { mutableStateOf(false) }
+    var showMemories by remember { mutableStateOf(false) }
     Column(modifier.fillMaxSize()) {
         TopAppBar(title = { Text("Settings") }, colors = shellTopBarColors())
         Column(
@@ -100,11 +101,15 @@ fun SettingsScreen(modifier: Modifier = Modifier) {
             BmoeCard(padding = 12.dp) {
                 Text("Who's chatting?", fontWeight = FontWeight.Bold, fontSize = 15.sp, color = MaterialTheme.colorScheme.primary)
                 Hint("Each person's chats are kept apart, on this phone and in Vocal MOE.")
-                ProfileChip(chat.profile, onClick = { showProfile = true })
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    ProfileChip(chat.profile, onClick = { showProfile = true }, modifier = Modifier.weight(1f, fill = false))
+                    MemoriesButton(onClick = { showMemories = true })
+                }
             }
             VoiceSection(voiceOpen) { voiceOpen = !voiceOpen }
             AlwaysListeningSection(alwaysListeningOpen) { alwaysListeningOpen = !alwaysListeningOpen }
         }
     }
     if (showProfile) ProfileDialog(chat, server.serverUp) { showProfile = false }
+    if (showMemories) MemoriesDialog(chat.profile) { showMemories = false }
 }

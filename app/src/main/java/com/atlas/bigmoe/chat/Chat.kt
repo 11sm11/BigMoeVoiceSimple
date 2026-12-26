@@ -177,6 +177,34 @@ object Chat {
     }
 
     /**
+     * The memories on the Vocal MOE server: [onDone] hears them, or null and why not (an older
+     * Vocal MOE without `/api/memories` says to update it).
+     */
+    fun loadMemories(onDone: (Memories?, String?) -> Unit) {
+        scope.launch {
+            catching { Memories.parse(Server.api().memories()) }
+                .onSuccess { onDone(it, null) }
+                .onFailure { onDone(null, memoriesError(it)) }
+        }
+    }
+
+    /**
+     * Saves the [household] facts and, when [chatter] is named, that chatter's notes [text].
+     * [onDone] hears whether they were kept, and why not when they were not.
+     */
+    fun saveMemories(household: String, chatter: String, text: String?, onDone: (Boolean, String?) -> Unit) {
+        scope.launch {
+            catching { Server.api().putMemories(Memories.saveBody(household, chatter, text)) }
+                .onSuccess { onDone(true, null) }
+                .onFailure { onDone(false, memoriesError(it)) }
+        }
+    }
+
+    private fun memoriesError(t: Throwable): String =
+        if (t is ApiException && (t.status == 404 || t.status == 405 || t.status == 501)) Memories.UNSUPPORTED
+        else t.message ?: t.javaClass.simpleName
+
+    /**
      * The POST /api/conversations body for a new chat started by [prompt]: titled from the first
      * thing said, or "Name · ..." when [profile] is who's chatting, with the system prompt [draftSystem]
      * told who is chatting, as Vocal MOE creates its chats. No profile field or header: the server has none.

@@ -73,6 +73,14 @@ class Api(private val baseUrl: String, private val apiKey: String) {
     fun systemPrompt(id: String): JSONObject = getJson("/api/conversations/" + seg(id) + "/system", QUICK_MS)
     fun stopConversation(id: String): JSONObject = send("POST", "/api/conversations/" + seg(id) + "/stop", null, SLOW_MS)
 
+    // ── memories (Vocal MOE Windows: household family facts and each chatter's notes) ──
+
+    /** `{household, chatters: {name: text}}`; 404 on a Vocal MOE without memories. */
+    fun memories(): JSONObject = getJson("/api/memories", QUICK_MS)
+
+    /** Saves `household` and/or `chatter` + `text`; answers the updated memories. */
+    fun putMemories(body: JSONObject): JSONObject = send("PUT", "/api/memories", body, QUICK_MS)
+
     // ── images made on the PC (Vocal MOE Windows: local image generation) ──
 
     /** The /imagine images kept with conversation [id]: [{id, file, prompt, after}]. */

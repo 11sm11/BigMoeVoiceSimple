@@ -132,6 +132,7 @@ fun ChatScreen(modifier: Modifier = Modifier) {
     }
     var showSystem by remember { mutableStateOf(false) }
     var showProfile by remember { mutableStateOf(false) }
+    var showMemories by remember { mutableStateOf(false) }
     // Who's chatting: the drawer lists that person's chats, or everyone's.
     var showAllPeople by rememberSaveable { mutableStateOf(false) }
     LaunchedEffect(server.serverUp) { if (server.serverUp) Chat.refreshConversations() }
@@ -159,6 +160,10 @@ fun ChatScreen(modifier: Modifier = Modifier) {
                 ProfileChip(
                     chat.profile, onClick = { showProfile = true }, onShell = true,
                     modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 4.dp),
+                )
+                MemoriesButton(
+                    onClick = { showMemories = true }, onShell = true,
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 2.dp),
                 )
                 if (chat.profile.isNotEmpty() || chat.people.isNotEmpty()) {
                     Row(
@@ -298,6 +303,7 @@ fun ChatScreen(modifier: Modifier = Modifier) {
         )
     }
     if (showProfile) ProfileDialog(chat, server.serverUp) { showProfile = false }
+    if (showMemories) MemoriesDialog(chat.profile) { showMemories = false }
     if (showSystem) SystemPromptDialog(chat.open?.id, chat.system) { showSystem = false }
     renaming?.let { c ->
         var title by remember(c.id) { mutableStateOf(c.title) }
