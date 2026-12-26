@@ -53,6 +53,51 @@ class VoiceTextTest {
     }
 
     @Test
+    fun stageDirectionsAreNotRead() {
+        assertEquals("Hello", speakable("{tilts head slightly} Hello {smirks}").joinToString(" "))
+        assertEquals("Sure, here it is. Enjoy.", speakable("{crinkles face with a smirk} Sure, here it is. {A slight shift in my posture, a hint of interest} Enjoy. {Sitting straight up, listening intently}").joinToString(" "))
+        // Across lines, and next to Markdown.
+        assertEquals("Bold answer", speakable("**{nods}** Bold\n{leans in,\nquietly} answer").joinToString(" "))
+        // A stage direction with sentence punctuation inside is dropped whole.
+        assertEquals("Done.", speakable("{pauses. Then smiles!} Done.").joinToString(" "))
+    }
+
+    @Test
+    fun onlyStageDirectionsIsNothingToRead() {
+        assertTrue(speakable("{smirks}").isEmpty())
+        assertTrue(speakable("{tilts head slightly}  {smirks}").isEmpty())
+        // Still open at the end of the reply: not read either.
+        assertTrue(speakable("{tilts head").isEmpty())
+        assertEquals("Hello", speakable("Hello {tilts head").joinToString(" "))
+    }
+
+    @Test
+    fun streamCutWaitsForAStageDirectionToClose() {
+        // Split inside the opening direction: nothing is read yet.
+        assertEquals(0, streamCut("{tilts head", 0, false))
+        assertEquals(0, streamCut("{tilts head sl", 0, true))
+        // Punctuation inside the direction is not a sentence or clause end.
+        assertEquals(0, streamCut("{pauses. Then smiles!} Hello", 0, false))
+        assertEquals(0, streamCut("{leans in, quietly. And waits} Hello there.", 0, true))
+        // Closed: the whole thing can be read, and speakable drops the direction.
+        val closed = "{pauses. Then smiles!} Hello there. Next"
+        val cut = streamCut(closed, 0, false)
+        assertEquals("{pauses. Then smiles!} Hello there. ", closed.substring(0, cut))
+        assertEquals("Hello there.", speakable(closed.substring(0, cut)).joinToString(" "))
+        // Text before an open direction is read; the direction waits.
+        val mid = "One two. {smirks. Then"
+        val c2 = streamCut(mid, 0, false)
+        assertEquals("One two. ", mid.substring(0, c2))
+        assertEquals(c2, streamCut(mid, c2, false))
+        val c3 = streamCut(mid + " laughs} Three. Four", c2, false)
+        assertEquals("{smirks. Then laughs} Three. ", (mid + " laughs} Three. Four").substring(c2, c3))
+        assertEquals("Three.", speakable((mid + " laughs} Three. Four").substring(c2, c3)).joinToString(" "))
+        // A closed direction earlier does not hold anything back.
+        val done = "{smirks} Hello there. And {nods} more. Tail"
+        assertEquals("{smirks} Hello there. And {nods} more. ", done.substring(0, streamCut(done, 0, false)))
+    }
+
+    @Test
     fun streamCutKeepsOutOfAnOpenFence() {
         val open = "Here is code:\n```kotlin\nval x = 1. val y = 2.\nfoo bar. baz"
         val cut = streamCut(open, 0, false)

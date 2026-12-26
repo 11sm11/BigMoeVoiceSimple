@@ -1020,6 +1020,10 @@ private val HEADING = Regex("(?m)^\\s{0,3}#{1,6}\\s*")
 private val QUOTE = Regex("(?m)^\\s*(?:>\\s?)+")
 private val EMPHASIS = Regex("[*_]+")
 private val SPACE = Regex("\\s+")
+/** Stage directions written in curly braces, such as {tilts head slightly}, shown in chat but not read aloud. */
+private val STAGE_DIRECTION = Regex("\\{[^{}]*\\}")
+/** A stage direction still open at the end of the text (or of a streamed piece). */
+private val STAGE_DIRECTION_OPEN = Regex("\\{[^{}]*$")
 private val SENTENCE_END = Regex("(?<=[.!?])\\s+")
 private val CLAUSE_END = Regex("(?<=[.!?,;:])\\s+")
 
@@ -1036,10 +1040,15 @@ private const val STREAM_MIN_WORDS = 10
 internal fun streamCut(text: String, from: Int, first: Boolean): Int {
     if (from >= text.length) return from
     val fences = FENCE.findAll(text).toList()
-    val limit = if (fences.size % 2 == 1) fences.last().range.first else text.length
+    var limit = if (fences.size % 2 == 1) fences.last().range.first else text.length
+    // A stage direction {…} still open: nothing from its "{" on is read until the "}" arrives (or the reply ends).
+    val brace = unclosedBrace(text, limit)
+    if (brace in 0 until limit) limit = brace
     if (limit <= from) return from
     val region = text.substring(from, limit)
-    val cuts = (if (first) CLAUSE_END else SENTENCE_END).findAll(region).map { from + it.range.last + 1 }.toList()
+    // Never cut inside a closed stage direction {…} either: its second half would be read aloud.
+    val cuts = (if (first) CLAUSE_END else SENTENCE_END).findAll(region).map { from + it.range.last + 1 }
+        .filter { unclosedBrace(text, it) < 0 }.toList()
     var best = if (first) {
         cuts.firstOrNull { SPACE.split(text.substring(from, it).trim()).size >= STREAM_MIN_WORDS } ?: from
     } else {
@@ -1050,13 +1059,26 @@ internal fun streamCut(text: String, from: Int, first: Boolean): Int {
     return best
 }
 
+/** The index of a "{" in [text] before [limit] with no "}" after it, or -1 when every "{" is closed. */
+private fun unclosedBrace(text: String, limit: Int): Int {
+    var open = -1
+    for (i in 0 until limit) {
+        val c = text[i]
+        if (c == '{') { if (open < 0) open = i } else if (c == '}') open = -1
+    }
+    return open
+}
+
 /**
  * A reply's Markdown as text to read aloud, in chunks each shorter than [SPEAK_CAP]: fences and
  * code ticks, heading, emphasis and quote marks gone, a link read as its label, a bare URL dropped,
- * whitespace collapsed, split at sentence ends.
+ * whitespace collapsed, split at sentence ends. Stage directions in curly braces ({smirks}) are left
+ * out, and so is one still open at the end.
  */
 internal fun speakable(markdown: String): List<String> {
     val plain = markdown
+        .replace(STAGE_DIRECTION, " ")
+        .replace(STAGE_DIRECTION_OPEN, " ")
         .replace(FENCE, " ")
         .replace("`", "")
         .replace(IMAGE_OR_LINK, "$1")
